@@ -41,6 +41,20 @@ export function toApiPrefs(row?: Partial<NotificationPrefsRow> | null): Notifica
   };
 }
 
+/**
+ * Map the camelCase API patch shape to snake_case DB columns.
+ * Undefined fields are omitted so a PATCH only touches what the client sent.
+ */
+export function toDbPrefs(patch: Partial<NotificationPrefs>): Partial<NotificationPrefsRow> {
+  const out: Partial<NotificationPrefsRow> = {};
+  if (patch.pushEnabled !== undefined) out.push_enabled = patch.pushEnabled;
+  if (patch.depositAlerts !== undefined) out.deposit_alerts = patch.depositAlerts;
+  if (patch.withdrawalAlerts !== undefined) out.withdrawal_alerts = patch.withdrawalAlerts;
+  if (patch.loanAlerts !== undefined) out.loan_alerts = patch.loanAlerts;
+  if (patch.reminderAlerts !== undefined) out.reminder_alerts = patch.reminderAlerts;
+  return out;
+}
+
 /** Whether a push of the given type should be sent for these preferences. */
 export function shouldNotify(type: NotificationType, prefs: NotificationPrefs): boolean {
   if (!prefs.pushEnabled) return false;

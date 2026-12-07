@@ -1,5 +1,5 @@
 // Vitest global setup — satisfies env vars required by module imports.
-process.env.DATABASE_URL = 'postgresql://test:test@localhost:5432/test';
+process.env.DATABASE_URL = 'mysql://test:test@localhost:3306/test';
 process.env.JWT_SECRET = 'test-jwt-secret';
 process.env.API_KEY = 'test-api-key';
 process.env.ONESIGNAL_APP_ID = 'test-app-id';

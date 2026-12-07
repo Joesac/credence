@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { MySqlDialect } from 'drizzle-orm/mysql-core';
 import { sql } from 'drizzle-orm';
 import { adminRouter } from './admin';
 
@@ -18,7 +18,7 @@ vi.mock('../utils/password', () => ({
   hashPassword: mocks.hashPassword,
 }));
 
-const dialect = new PgDialect();
+const dialect = new MySqlDialect();
 const memberId = '11111111-1111-4111-8111-111111111111';
 
 function request(body: unknown): Promise<Response> {
@@ -36,7 +36,8 @@ describe('POST /admin/members/mobile-passwords', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.hashPassword.mockImplementation(async (password: string) => `hashed-${password}`);
-    mocks.where.mockResolvedValue({ rowCount: 2 });
+    // mysql2 update resolves with [ResultSetHeader, fields].
+    mocks.where.mockResolvedValue([{ affectedRows: 2 }, []]);
     mocks.set.mockReturnValue({ where: mocks.where });
     mocks.update.mockReturnValue({ set: mocks.set });
   });
@@ -56,8 +57,13 @@ describe('POST /admin/members/mobile-passwords', () => {
 
     const updateValues = mocks.set.mock.calls[0][0];
     const renderedPassword = dialect.sqlToQuery(updateValues.password as ReturnType<typeof sql>);
-    expect(renderedPassword.sql).toContain('CASE id');
-    expect(renderedPassword.params).toEqual(['11111111-1111-4111-8111-111111111111', 'hashed-first-password', '22222222-2222-4222-8222-222222222222', 'hashed-second-password']);
+    expect(renderedPassword.sql).toContain('CASE `members`.`id`');
+    expect(renderedPassword.params).toEqual([
+      '11111111-1111-4111-8111-111111111111',
+      'hashed-first-password',
+      '22222222-2222-4222-8222-222222222222',
+      'hashed-second-password',
+    ]);
   });
 
   it('hashes every password before issuing the database update', async () => {

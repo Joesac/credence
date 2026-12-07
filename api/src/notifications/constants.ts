@@ -33,15 +33,15 @@ export const NOTIFICATION_EVENT_STATUS = {
 export type NotificationEventStatus = keyof typeof NOTIFICATION_EVENT_STATUS;
 
 /** How long a PROCESSING claim may live before it is considered stale. */
-export const CLAIM_STALE_AFTER = '5 minutes';
+export const CLAIM_STALE_MINUTES = 5;
 
 /** Default maximum delivery attempts before an event is marked FAILED. */
 export const DEFAULT_MAX_ATTEMPTS = 5;
 
 /** Default number of events a single processor run may claim.
- *  Kept at 10 on the Cloudflare Workers Free plan to stay within the 10 ms
- *  CPU limit per Cron Trigger invocation. Increase only after moving to a
- *  paid plan or an external cron with higher CPU budget.
+ *  Kept at 10 so a cPanel cron invocation stays short and well under any
+ *  Passenger request timeout. The cron route accepts `?limit=` and
+ *  `?batches=` to drain faster when needed.
  */
 export const DEFAULT_BATCH_SIZE = 10;
 

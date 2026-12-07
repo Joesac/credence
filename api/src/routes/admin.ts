@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db';
 import { members } from '../../db/schema';
 import { requireApiKey } from '../middleware/auth';
@@ -36,7 +36,7 @@ router.post('/admin/members/:id/mobile-password', requireApiKey, async (c) => {
     return c.json({ code: 'VALIDATION_ERROR', message: parsed.error.message }, 400);
   }
 
-  const result = await db
+  const [result] = await db
     .update(members)
     .set({
       password: await hashPassword(parsed.data.password),
@@ -45,7 +45,7 @@ router.post('/admin/members/:id/mobile-password', requireApiKey, async (c) => {
     })
     .where(eq(members.id, id));
 
-  if (!result.rowCount) {
+  if (!result.affectedRows) {
     return c.json({ code: 'NOT_FOUND', message: 'Member not found.' }, 404);
   }
 
@@ -73,8 +73,8 @@ router.post('/admin/members/mobile-passwords', requireApiKey, async (c) => {
     })),
   );
 
-  // Neon HTTP driver does not support transactions, so use a single
-  // CASE-based UPDATE statement to apply all changes atomically at the SQL level.
+  // A single CASE-based UPDATE applies every password atomically at the SQL
+  // level, without needing an explicit transaction.
   const ids = updates.map((u) => u.id);
   const caseClauses = updates.map(
     (u) => sql`WHEN ${u.id} THEN ${u.password}`,
@@ -83,11 +83,11 @@ router.post('/admin/members/mobile-passwords', requireApiKey, async (c) => {
   await db
     .update(members)
     .set({
-      password: sql`CASE id ${sql.join(caseClauses, sql` `)} END`,
+      password: sql`CASE ${members.id} ${sql.join(caseClauses, sql` `)} END`,
       must_change_password: true,
       date_updated: new Date(),
     })
-    .where(sql`${members.id} = ANY(${sql`ARRAY[${sql.join(ids.map((id) => sql`${id}`), sql`, `)}]::uuid[]`})`);
+    .where(inArray(members.id, ids));
 
   return c.json({ success: true });
 });

@@ -1,5 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
 import { eq, and } from 'drizzle-orm';
 import { db } from '../../db';
 import { member_push_subscriptions } from '../../db/schema';
@@ -54,6 +55,7 @@ router.post('/members/me/notifications/subscriptions', async (c) => {
   await db
     .insert(member_push_subscriptions)
     .values({
+      id: randomUUID(),
       member_id: member.memberId,
       subscription_id: subscriptionId,
       push_token: pushToken ?? null,
@@ -61,8 +63,7 @@ router.post('/members/me/notifications/subscriptions', async (c) => {
       status: 'active',
       updated_at: now,
     })
-    .onConflictDoUpdate({
-      target: [member_push_subscriptions.member_id, member_push_subscriptions.subscription_id],
+    .onDuplicateKeyUpdate({
       set: { push_token: pushToken ?? null, platform: platform ?? null, status: 'active', updated_at: now },
     });
 

@@ -14,7 +14,7 @@ import {
 } from '../../db/schema';
 import { requireMember, getMemberId, type MemberVariables } from '../middleware/member-auth';
 import { verifyPassword, hashPassword } from '../utils/password';
-import { toApiPrefs } from '../utils/notification-prefs';
+import { toApiPrefs, toDbPrefs } from '../utils/notification-prefs';
 
 const router = new Hono<{ Variables: MemberVariables }>();
 
@@ -81,7 +81,7 @@ router.get('/members/me/dashboard', async (c) => {
 
   const [loanAgg] = await db
     .select({
-      count: sql<number>`COUNT(*)::int`,
+      count: sql<number>`CAST(COUNT(*) AS UNSIGNED)`,
       outstanding: sql<string>`COALESCE(SUM(${loans.amount} + (${loans.amount} * ${loans.interest_rate} / 100)), 0)`,
     })
     .from(loans)
@@ -206,7 +206,7 @@ router.get('/members/me/deposits', async (c) => {
   ];
 
   const [countResult] = await db
-    .select({ total: sql<number>`COUNT(*)::int` })
+    .select({ total: sql<number>`CAST(COUNT(*) AS UNSIGNED)` })
     .from(deposits)
     .where(and(...filters));
 
@@ -265,7 +265,7 @@ router.get('/members/me/withdrawals', async (c) => {
   ];
 
   const [countResult] = await db
-    .select({ total: sql<number>`COUNT(*)::int` })
+    .select({ total: sql<number>`CAST(COUNT(*) AS UNSIGNED)` })
     .from(withdrawals)
     .where(and(...filters));
 
@@ -387,7 +387,7 @@ router.get('/members/me/loans', async (c) => {
   const offset = requestedOffset ?? (page - 1) * limit;
 
   const [countResult] = await db
-    .select({ total: sql<number>`COUNT(*)::int` })
+    .select({ total: sql<number>`CAST(COUNT(*) AS UNSIGNED)` })
     .from(loans)
     .where(eq(loans.member_id, memberId));
 
@@ -593,14 +593,20 @@ router.patch('/members/me/notification-preferences', async (c) => {
     return c.json({ code: 'VALIDATION_ERROR', message: parsed.error.message }, 400);
   }
 
-  const patch = parsed.data;
-  await db
-    .insert(member_notification_prefs)
-    .values({ member_id: memberId, ...patch, date_updated: new Date() })
-    .onConflictDoUpdate({
-      target: member_notification_prefs.member_id,
-      set: { ...patch, date_updated: new Date() },
-    });
+  // The API speaks camelCase; the table columns are snake_case.
+  const patch = toDbPrefs(parsed.data);
+
+  // MySQL cannot emit an empty `ON DUPLICATE KEY UPDATE` clause, so skip the
+  // write entirely when the client sent no fields. Reads still return the
+  // row (or the default preferences if none exists yet).
+  if (Object.keys(patch).length > 0) {
+    await db
+      .insert(member_notification_prefs)
+      .values({ member_id: memberId, ...patch, date_updated: new Date() })
+      .onDuplicateKeyUpdate({
+        set: { ...patch, date_updated: new Date() },
+      });
+  }
 
   const [row] = await db
     .select()
@@ -620,7 +626,7 @@ router.get('/members/me/notifications', async (c) => {
   const offset = requestedOffset ?? (page - 1) * limit;
 
   const [countResult] = await db
-    .select({ total: sql<number>`COUNT(*)::int` })
+    .select({ total: sql<number>`CAST(COUNT(*) AS UNSIGNED)` })
     .from(notifications)
     .where(eq(notifications.member_id, memberId));
 
@@ -653,17 +659,22 @@ router.patch('/members/me/notifications/:id/read', async (c) => {
   const memberId = getMemberId(c);
   const notificationId = c.req.param('id');
 
-  const [updated] = await db
-    .update(notifications)
-    .set({ is_read: true })
-    .where(and(eq(notifications.id, notificationId), eq(notifications.member_id, memberId)))
-    .returning();
+  const where = and(eq(notifications.id, notificationId), eq(notifications.member_id, memberId));
 
-  if (!updated) {
+  // MySQL has no UPDATE ... RETURNING. Read first so an already-read
+  // notification still returns 200 with the expected row.
+  const [existing] = await db.select().from(notifications).where(where);
+
+  if (!existing) {
     return c.json({ code: 'NOT_FOUND', message: 'Notification not found.' }, 404);
   }
 
-  return c.json(updated);
+  if (!existing.is_read) {
+    await db.update(notifications).set({ is_read: true }).where(where);
+    existing.is_read = true;
+  }
+
+  return c.json(existing);
 });
 
 export { router as memberRouter };

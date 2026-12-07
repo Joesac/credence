@@ -14,7 +14,7 @@ vi.mock('../../db', () => ({ db: mocks.db }));
 function chainInsert() {
   mocks.insert.mockReturnValue({
     values: vi.fn().mockReturnValue({
-      onConflictDoUpdate: vi.fn().mockResolvedValue(undefined),
+      onDuplicateKeyUpdate: vi.fn().mockResolvedValue(undefined),
     }),
   });
 }
@@ -69,6 +69,8 @@ describe('POST /members/me/notifications/subscriptions', () => {
     const values = valuesCall[0];
     expect(values.member_id).toBe('real-member');
     expect(values.subscription_id).toBe('sub-1');
+    // MySQL has no default UUID; the server generates the id.
+    expect(typeof values.id).toBe('string');
 
     // The client-supplied member id never reaches the database.
     expect(JSON.stringify(values)).not.toContain('someone-else');
@@ -95,10 +97,9 @@ describe('POST /members/me/notifications/subscriptions', () => {
     });
 
     expect(res.status).toBe(200);
-    const upsert = mocks.insert.mock.results[0].value.values.mock.results[0].value.onConflictDoUpdate;
+    const upsert = mocks.insert.mock.results[0].value.values.mock.results[0].value.onDuplicateKeyUpdate;
     expect(upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        target: expect.any(Array),
         set: expect.objectContaining({ status: 'active' }),
       }),
     );
@@ -112,7 +113,7 @@ describe('DELETE /members/me/notifications/subscriptions/:subscriptionId', () =>
     chainDelete();
   });
 
-  it('deletes only the authenticated member\'s subscription', async () => {
+  it("deletes only the authenticated member's subscription", async () => {
     const token = await makeToken();
     const res = await notificationsRouter.request('/members/me/notifications/subscriptions/sub-9', {
       method: 'DELETE',

@@ -1,41 +1,77 @@
 # Credence Cloud API
 
-Hono + Drizzle ORM + Neon Postgres API for Credence cloud sync.
-Deployed on Cloudflare Workers.
+Hono + Drizzle ORM + **MariaDB/MySQL** API for Credence cloud sync, designed to
+run on a **cPanel host** via *Setup Node.js App* (Passenger) and *Cron Jobs*.
 
-## Setup
+The Electron desktop app and its local SQLite database are unchanged: the
+desktop keeps working fully offline and pushes rows to this API when online.
 
-### 1. Create a Neon project
+```
+Electron desktop (local SQLite, source of truth)
+        │  POST /api/sync/:table  (Bearer API_KEY)
+        ▼
+This API (Node + Hono + Drizzle)
+        │  mysql2 pool
+        ▼
+MariaDB 11.4  (cPanel "MySQL Databases")
+        ▲
+cPanel cron ── GET /api/cron/notifications (Bearer NOTIFICATIONS_CRON_SECRET)
+```
 
-1. Go to [neon.tech](https://neon.tech) and create a free project
-2. Copy the connection string (looks like `postgresql://user:pass@host/db?sslmode=require`)
+## Requirements
 
-### 2. Install dependencies
+- Node.js 18+ (cPanel's *Setup Node.js App* provides it)
+- MariaDB **10.6+** or MySQL **8.0+** — required for `FOR UPDATE SKIP LOCKED`.
+  cPanel's MariaDB **11.4** is the target and is fully supported.
+- No PHP and no Cloudflare/Neon account is needed.
+
+## Local development
+
+### 1. Install dependencies
 
 ```bash
 cd api
 npm install
 ```
 
-### 3. Configure environment
+### 2. Configure environment
 
 ```bash
 cp .env.example .env
 ```
 
-Edit `.env`:
-- `DATABASE_URL` — your Neon connection string
-- `API_KEY` — generate a strong random key (e.g. `openssl rand -hex 32`)
+Edit `.env` (see [Environment variables](#environment-variables)).
 
-### 4. Apply database schema
+### 3. Start a database
+
+Use an existing MariaDB/MySQL server, or run one with Docker:
 
 ```bash
-npx drizzle-kit push
+docker run --name credence-mariadb -p 3307:3306 \
+  -e MARIADB_ROOT_PASSWORD=devpassword \
+  -e MARIADB_DATABASE=credence \
+  -d mariadb:11.4
 ```
 
-This creates all tables in Neon (users, members, deposits, withdrawals, loans, loan_repayments, fund_distributions, notifications, member_notification_prefs, notification_events, member_push_subscriptions).
+Then point `DATABASE_URL` at it, e.g.
+`mysql://root:devpassword@127.0.0.1:3307/credence`.
 
-For applying individual migrations instead of `push` (recommended when the live DB has drift), see the SQL files under `drizzle/` and the Schema Management section below.
+> Create the database with `utf8mb4` / `utf8mb4_unicode_ci`. cPanel servers
+> often default to `latin1` (cp1252), which corrupts non-ASCII names — the
+> connection pool also pins `utf8mb4` explicitly.
+
+### 4. Apply the schema
+
+```bash
+# Recommended for a fresh database: apply the generated SQL migration
+npm run db:migrate
+
+# Or push the Drizzle schema directly (dev only)
+npm run db:push
+```
+
+Migrations live in `drizzle/`. `npm run db:generate` creates a new one after a
+schema change.
 
 ### 5. Run locally
 
@@ -43,51 +79,131 @@ For applying individual migrations instead of `push` (recommended when the live 
 npm run dev
 ```
 
-The API runs on `http://localhost:3001`. The local server is `src/dev-server.ts`
-(a Node adapter around the Hono app); the Workers entry point is `src/worker.ts`.
+The API listens on `http://localhost:3001` (override with `PORT`). Health check:
+`curl http://localhost:3001/api/health`.
 
-## Deploy to Cloudflare Workers
+## Deploy to cPanel
 
-1. Login and set the environment secrets (one-time). Values mirror the `.env` file:
-   - `DATABASE_URL` — Neon connection string
-   - `API_KEY` — same key you configured in the desktop app
-   - `JWT_SECRET` — secret for member JWT auth
-   - `ONESIGNAL_APP_ID` — OneSignal app ID (server-side only)
-   - `ONESIGNAL_REST_API_KEY` — OneSignal REST API key (server-side only)
-   - `NOTIFICATIONS_CRON_SECRET` — secret authorizing processor invocations (falls back to `API_KEY`)
-   - `NOTIFICATIONS_MAX_ATTEMPTS` — max delivery attempts before an event is marked `FAILED` (default `5`)
+### Current production deployment
 
-```bash
-npx wrangler login
-npx wrangler secret put DATABASE_URL
-npx wrangler secret put API_KEY
-npx wrangler secret put JWT_SECRET
-npx wrangler secret put ONESIGNAL_APP_ID
-npx wrangler secret put ONESIGNAL_REST_API_KEY
-npx wrangler secret put NOTIFICATIONS_CRON_SECRET
-# optional: npx wrangler secret put NOTIFICATIONS_MAX_ATTEMPTS
+| Item | Value |
+|------|-------|
+| API base URL | `https://api-credence.effervetech.com` |
+| Health check | `https://api-credence.effervetech.com/api/health` |
+| Application root | `/home3/efferve2/api-credence-app` |
+| Subdomain document root | `/home3/efferve2/api-credence.effervetech.com` (only Passenger's `.htaccess`) |
+| Startup file | `app.js` |
+| Node.js | 24.x, Production mode |
+
+Rules learned the hard way:
+
+- **The app root must stay outside the document root.** Apache serves real
+  files in a document root before Passenger runs, so putting the app there
+  exposes `.env`, `src/`, and `drizzle/*.sql` over HTTP.
+- **Use a subdomain, not a path.** A path such as
+  `effervetech.com/credence/api` is swallowed by the WordPress rewrite in
+  `public_html/.htaccess` before Passenger sees it.
+- **The virtualenv is tied to the application root**
+  (`~/nodevenv/<application-root>/<node-version>`). Changing the application
+  root requires destroying and recreating the app; editing cannot relocate it.
+- **Recreating the app clears its environment variables** — re-add all of them.
+- **Delete `node_modules` before reinstalling** after moving the app root, or
+  `.bin` shims keep pointing at the old venv path.
+- After *Run NPM Install*, cPanel may report *"check availability of
+  application has failed"* because it probes `/` and compares content types.
+  The API answers `/` with a JSON 404, so this warning is expected and harmless.
+
+### 1. Create the database and user
+
+In cPanel → **MySQL® Databases**:
+
+1. Create a database, e.g. `credence_sync`.
+2. Create a user with a strong password.
+3. Add the user to the database with **ALL PRIVILEGES**.
+4. Note the full names — cPanel prefixes them with your account, e.g.
+   `myaccount_credence_sync` / `myaccount_syncuser`.
+
+Connection string:
+
+```
+DATABASE_URL=mysql://myaccount_syncuser:PASSWORD@127.0.0.1:3306/myaccount_credence_sync
 ```
 
-2. Deploy:
+Use `127.0.0.1` (or `localhost`) so traffic stays on the host.
+
+### 2. Create the Node.js app
+
+In cPanel → **Setup Node.js App** → *Create Application*:
+
+- **Node.js version**: 18 or newer
+- **Application root**: the folder you upload the API into
+  (e.g. `credence-api`)
+- **Application URL**: the subdomain/domain that will serve the API
+- **Application startup file**: `app.js`
+- **Environment variables**: add every key from
+  [Environment variables](#environment-variables)
+
+Then upload the API (Git, File Manager, or SFTP) and build it. Either:
 
 ```bash
-npm run deploy
+# On the server, from the application root
+npm install            # includes the TypeScript compiler
+npm run build          # emits dist/
 ```
 
-The `wrangler.json` configures the Worker with `nodejs_compat` and a Cloudflare
-Cron Trigger (`*/2 * * * *`) that drains the notification outbox through the
-`scheduled` handler in `src/worker.ts`.
+or build locally and upload `dist/`, `package.json`, `package-lock.json`,
+`app.js`, and production `node_modules`, then run `npm ci --omit=dev` on the
+server.
 
-> The database connection is created lazily on first request, so the Worker
-> bundle can be uploaded before secrets are configured. Without the secrets,
-> requests that touch the database will fail with
-> `DATABASE_URL environment variable is required`.
+`app.js` simply loads the compiled entry point:
 
-> Note: `nodejs_compat` is required for the `node:crypto` usage (scrypt password
-> verification and timing-safe API key comparison). For compatibility dates
-> `2026-08-04` or later it is enabled by default.
+```js
+require('./dist/src/server.js');
+```
 
-## API Endpoints
+Finally click **Restart** in *Setup Node.js App*. Passenger sets `PORT`
+automatically.
+
+### 3. Schedule the notification processor
+
+In cPanel → **Cron Jobs**, add a job every 2 minutes. Keep the secret out of
+the command line by putting it in a protected script:
+
+`~/credence-cron.sh` (chmod 700):
+
+```bash
+#!/bin/bash
+curl -fsS -X GET \
+  -H "Authorization: Bearer $NOTIFICATIONS_CRON_SECRET" \
+  "https://api-credence.effervetech.com/api/cron/notifications"
+```
+
+Cron entry:
+
+```
+*/2 * * * * /home/myaccount/credence-cron.sh >/dev/null 2>&1
+```
+
+You can pass `?limit=100&batches=5` to drain faster. Runs may overlap safely:
+claiming uses `FOR UPDATE SKIP LOCKED`.
+
+## Environment variables
+
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `DATABASE_URL` | yes | `mysql://user:pass@host:port/dbname` |
+| `API_KEY` | yes | Shared key the desktop app sends as a Bearer token |
+| `JWT_SECRET` | yes | Secret for member JWT auth (mobile app) |
+| `ONESIGNAL_APP_ID` | yes | OneSignal app ID (server-side only) |
+| `ONESIGNAL_REST_API_KEY` | yes | OneSignal REST API key (server-side only) |
+| `NOTIFICATIONS_CRON_SECRET` | recommended | Authorizes cron calls; falls back to `API_KEY` |
+| `NOTIFICATIONS_MAX_ATTEMPTS` | no | Delivery attempts before `FAILED` (default `5`) |
+| `DATABASE_POOL_SIZE` | no | mysql2 pool size (default `5`; keep it low on shared cPanel) |
+| `PORT` / `HOST` | no | Listen port/host; Passenger sets `PORT` |
+
+Generate secrets with `openssl rand -hex 32`.
+
+## API endpoints
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
@@ -95,69 +211,44 @@ Cron Trigger (`*/2 * * * *`) that drains the notification outbox through the
 | POST | `/api/sync/:table` | Bearer | Upsert a batch of rows (max 100) |
 | POST | `/api/auth/login` | None | Member login (account number + password) |
 | POST | `/api/auth/refresh` | None | Refresh member access token |
-| GET | `/api/members/me/notification-preferences` | Member JWT | Read push notification preferences |
-| PATCH | `/api/members/me/notification-preferences` | Member JWT | Update push notification preferences |
-| POST | `/api/notifications/subscription` | Member JWT | Register/refresh OneSignal push subscription |
-| DELETE | `/api/notifications/subscription` | Member JWT | Remove OneSignal push subscription (logout) |
-| GET | `/api/cron/notifications` | Cron secret | Process pending notification events and dispatch to OneSignal |
+| GET | `/api/members/me` | Member JWT | Member profile |
+| GET | `/api/members/me/dashboard` | Member JWT | Dashboard totals |
+| GET | `/api/members/me/deposits` | Member JWT | Paginated deposits |
+| GET | `/api/members/me/deposits/:id` | Member JWT | Deposit detail |
+| GET | `/api/members/me/withdrawals` | Member JWT | Paginated withdrawals |
+| GET | `/api/members/me/withdrawals/:id` | Member JWT | Withdrawal detail |
+| GET | `/api/members/me/loans` | Member JWT | Paginated loans |
+| GET | `/api/members/me/loans/:id` | Member JWT | Loan detail |
+| GET | `/api/members/me/loans/:id/repayments` | Member JWT | Loan repayments |
+| PATCH | `/api/members/me/password` | Member JWT | Change mobile password |
+| GET | `/api/members/me/notification-preferences` | Member JWT | Read push preferences |
+| PATCH | `/api/members/me/notification-preferences` | Member JWT | Update push preferences |
+| GET | `/api/members/me/notifications` | Member JWT | Paginated notifications |
+| PATCH | `/api/members/me/notifications/:id/read` | Member JWT | Mark notification read |
+| POST | `/api/members/me/notifications/subscriptions` | Member JWT | Register/refresh OneSignal subscription |
+| DELETE | `/api/members/me/notifications/subscriptions/:subscriptionId` | Member JWT | Remove subscription (logout) |
+| GET | `/api/cron/notifications` | Cron secret | Process pending events and dispatch to OneSignal |
+| POST | `/api/admin/members/:id/mobile-password` | Bearer | Set one member's mobile password |
+| POST | `/api/admin/members/mobile-passwords` | Bearer | Bulk-set mobile passwords |
 
-Member-scoped routes (`/api/members/me/*` — dashboard, deposits, withdrawals, loans, notifications, password) are defined in `src/routes/member.ts`.
-
-### Notification preferences
-
-The `member_notification_prefs` table stores per-member push preferences. The notification processor checks these server-side before dispatching so members who opted out of a category are never pinged.
-
-### Push notifications (transactional outbox)
-
-Durable push delivery is implemented as a transactional outbox so that OneSignal failures can never roll back a successfully persisted financial transaction.
-
-Flow:
-1. Desktop sync upserts a deposit/withdrawal into Postgres.
-2. In the **same transaction**, a row is inserted into `notification_events` (`type`, `entity_id`, `member_id`, `payload`). A `UNIQUE (type, entity_id)` constraint prevents duplicate events when sync is retried.
-3. A scheduler (Cloudflare Cron Trigger or an external HTTP cron) calls `/api/cron/notifications`, which claims pending events with `FOR UPDATE SKIP LOCKED`, checks member preferences, and dispatches to OneSignal using `include_aliases.external_id` + `target_channel: push` (current OneSignal API).
-4. Transient failures (HTTP 429 / 5xx) are retried with backoff up to `NOTIFICATIONS_MAX_ATTEMPTS`; other 4xx errors are treated as permanent. Exhausted events are marked `FAILED`.
-
-### Scheduling the processor
-
-The processor endpoint requires no platform cron — any HTTP client can call it.
-
-**Cloudflare Cron Trigger (default):** `wrangler.json` registers `*/2 * * * *`.
-The `scheduled` handler in `src/worker.ts` synthesizes a request to
-`/api/cron/notifications` with the `NOTIFICATIONS_CRON_SECRET` header, so the
-same route/middleware authorizes both HTTP and scheduled invocations.
-
-Alternatively, call it manually from any external scheduler:
+### Sync request
 
 ```http
-GET /api/cron/notifications
-Authorization: Bearer <NOTIFICATIONS_CRON_SECRET>
-```
-
-You can pass `?limit=100&batches=5` to drain faster. The scheduler may run
-concurrently with itself — the processor uses `FOR UPDATE SKIP LOCKED`, so
-overlapping runs are safe.
-
-Tables:
-- `notification_events` — the outbox queue (statuses: `PENDING`, `PROCESSING`, `SENT`, `SKIPPED`, `FAILED`)
-- `member_push_subscriptions` — OneSignal subscription IDs registered by the mobile app via JWT-protected endpoints. The member ID is always derived from the session, never from the request body.
-
-The mobile app calls `OneSignal.login(member.id)` after authentication and `OneSignal.logout()` on logout, so OneSignal groups all of a member's devices under one external ID.
-
-### Sync Request
-
-```http
-POST /api/sync/users
+POST /api/sync/deposits
 Authorization: Bearer <API_KEY>
 Content-Type: application/json
 
 {
   "rows": [
-    { "id": "uuid", "fullname": "John", "username": "john", ... }
+    { "id": "uuid", "transaction_id": "DEP-2026-0001", "member_id": "uuid", ... }
   ]
 }
 ```
 
-### Sync Response
+Every row must include a non-empty string `id`. Unknown columns are rejected.
+Batches are capped at 100 rows.
+
+### Sync response
 
 ```json
 {
@@ -166,32 +257,73 @@ Content-Type: application/json
 }
 ```
 
-## Syncable Tables
+Retries are idempotent: rows are upserted with
+`INSERT ... ON DUPLICATE KEY UPDATE`, keyed on the primary key `id`.
 
-- `users`
-- `members`
-- `deposits`
-- `withdrawals`
-- `loans`
-- `loan_repayments`
-- `fund_distributions`
+## Syncable tables
 
-## Security Notes
+`users`, `members`, `deposits`, `withdrawals`, `loans`, `loan_repayments`,
+`fund_distributions`, `notifications`.
 
-- The `users.password` and `members.password` columns store **scrypt-salted hashes** (not plaintext). The desktop app hashes passwords before storing them locally, and sync pushes the hash to the cloud.
-- The API key is sent as a Bearer token over HTTPS only.
-- The API key is compared using `timingSafeEqual` to prevent timing attacks.
-- CORS is restricted to an explicit allowlist (`http://localhost:4200`, `http://localhost:4300`) for browser-origin requests. Non-browser clients (mobile app, Electron main process, Node fetch, curl) do not send an `Origin` header and bypass CORS entirely — authentication handles them. Unknown browser origins are blocked.
+Column names mirror the desktop SQLite schema and are part of the sync
+contract. Do not rename them without updating the desktop app.
 
-## Schema Management
+## Push notifications (transactional outbox)
+
+Delivery is a transactional outbox so an OneSignal failure can never roll back
+a persisted financial transaction.
+
+1. Desktop sync upserts a deposit/withdrawal inside a database transaction.
+2. In the **same transaction**, the API inserts one row into
+   `notification_events` for each **newly created**, non-cancelled transaction.
+   `UNIQUE (type, entity_id)` prevents duplicate events when sync is retried.
+   A pre-`SELECT ... FOR UPDATE` distinguishes new rows from updates because
+   MySQL has no `RETURNING`/`xmax`.
+3. A cPanel cron calls `/api/cron/notifications`, which claims due events with
+   `FOR UPDATE SKIP LOCKED`, checks member preferences, and dispatches to
+   OneSignal via `include_aliases.external_id` + `target_channel: push`.
+4. Transient failures (HTTP 429/5xx) are retried with exponential backoff up to
+   `NOTIFICATIONS_MAX_ATTEMPTS`; other 4xx errors are permanent. Exhausted
+   events are marked `FAILED`.
+
+Statuses: `PENDING`, `PROCESSING`, `SENT`, `SKIPPED`, `FAILED`.
+
+## MariaDB notes
+
+- Session time zone is pinned to `+00:00`; columns use `datetime` (not
+  `timestamp`) to avoid the 2038 limit. Compare with `UTC_TIMESTAMP()`.
+- `JSON` is an alias for `LONGTEXT` in MariaDB; Drizzle serializes payloads to
+  JSON text.
+- `INSERT ... RETURNING` cannot be combined with `ON DUPLICATE KEY UPDATE`, so
+  atomicity is handled by an explicit transaction instead.
+- The connection charset is `utf8mb4` regardless of the server default.
+
+## Schema management
 
 ```bash
-# Generate a migration from schema changes
-npx drizzle-kit generate
-
-# Apply schema changes directly (dev only)
-npx drizzle-kit push
-
-# Open Drizzle Studio to browse data
-npx drizzle-kit studio
+npm run db:generate   # generate a migration from db/schema.ts
+npm run db:migrate    # apply pending migrations
+npm run db:push       # push schema directly (dev only)
+npm run db:studio     # browse data with Drizzle Studio
 ```
+
+## Tests
+
+```bash
+npm test
+```
+
+Unit tests run without a database. Integration/smoke testing against a real
+MariaDB is described in the deployment checklist.
+
+## Security notes
+
+- `users.password` and `members.password` store **scrypt-salted hashes**; the
+  desktop hashes before storing and syncs the hash.
+- The API key and cron secret are compared with `timingSafeEqual`.
+- Use HTTPS on the cPanel domain. Never expose `DATABASE_URL`,
+  `ONESIGNAL_REST_API_KEY`, or secrets to clients.
+- CORS is restricted to an explicit allowlist for browser origins. Non-browser
+  clients (mobile, curl) send no `Origin` and bypass CORS. The packaged
+  Electron app loads from `file://` and therefore sends `Origin: null`, which
+  is allowlisted; data routes still require the Bearer API key.

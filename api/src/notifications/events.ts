@@ -1,23 +1,23 @@
+import { randomUUID } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import { NOTIFICATION_EVENT_TYPES, type NotificationEventType } from './constants';
 import { notifLogger } from './logger';
 
 /**
- * Transactional outbox event creation.
+ * Transactional outbox event creation (MySQL / MariaDB).
  *
- * `buildUpsertWithEvents` wraps the existing idempotent upsert and the
- * notification-event insert into ONE SQL statement:
+ * MySQL has no CTE-based `INSERT ... RETURNING` (and MariaDB does not allow
+ * `RETURNING` together with `ON DUPLICATE KEY UPDATE`), so atomicity is
+ * provided by an explicit transaction in the sync route:
  *
- *   WITH upserted AS (INSERT ... ON CONFLICT (id) DO UPDATE ... RETURNING ...)
- *   INSERT INTO notification_events (...) SELECT ... FROM upserted WHERE ...
+ *   1. `SELECT id ... FOR UPDATE` — find which rows already exist.
+ *   2. `INSERT ... ON DUPLICATE KEY UPDATE` — idempotent upsert.
+ *   3. `INSERT ... ON DUPLICATE KEY UPDATE id = id` — one outbox event for
+ *      each row that was NOT present in step 1 and is not cancelled. The
+ *      UNIQUE (type, entity_id) constraint is the final idempotency backstop.
  *
- * Because it is a single statement it commits atomically:
- *   - transaction persisted  ⇔  notification event persisted
- *   - transaction rolled back  ⇒  no notification event
- *
- * The `(xmax = 0)` guard distinguishes a freshly inserted row from an
- * upserted update, so retried sync requests can never create a second
- * event. The UNIQUE (type, entity_id) constraint is the final backstop.
+ * Steps 1–3 commit or roll back together, so a persisted transaction always
+ * has its event and a rolled-back one never does.
  */
 
 export interface NotifiableTable {
@@ -35,58 +35,108 @@ export function isNotifiableTable(table: string): table is keyof typeof NOTIFIAB
   return table in NOTIFIABLE_TABLES;
 }
 
-interface BuildOptions {
+/** Values that can represent a SQLite/MySQL "true" when sync rows arrive. */
+export function isCancelledValue(value: unknown): boolean {
+  return value === true || value === 1 || value === '1' || value === 'true';
+}
+
+const quote = (name: string): string => `\`${name.replace(/`/g, '``')}\``;
+
+export interface BuildUpsertOptions {
   tableName: string;
   columns: string[];
   valuesChunks: SQL[];
 }
 
 /**
- * Builds the atomic upsert + outbox insert statement for a syncable batch.
- * The `columns`/`valuesChunks` arrays are produced by the sync route and are
- * identical to the non-notifiable path; only the wrapper differs.
+ * Builds an idempotent multi-row upsert keyed on the primary key `id`.
+ * `columns` come from the sync route and are validated against the Drizzle
+ * schema, so interpolating them as identifiers is safe.
  */
-export function buildUpsertWithEvents({ tableName, columns, valuesChunks }: BuildOptions): SQL {
-  const { eventType, entityType } = NOTIFIABLE_TABLES[tableName];
-  const columnList = columns.map((c) => `"${c}"`).join(', ');
+export function buildUpsert({ tableName, columns, valuesChunks }: BuildUpsertOptions): SQL {
+  const columnList = columns.map(quote).join(', ');
   const updateColumns = columns.filter((c) => c !== 'id');
-  const conflictSet = updateColumns.map((c) => `"${c}" = EXCLUDED."${c}"`).join(', ');
+  const conflictSet = updateColumns.length
+    ? updateColumns.map((c) => `${quote(c)} = VALUES(${quote(c)})`).join(', ')
+    : '`id` = `id`';
 
   return sql`
-    WITH upserted AS (
-      INSERT INTO ${sql.identifier(tableName)} (${sql.raw(columnList)})
-      VALUES ${sql.join(valuesChunks, sql`, `)}
-      ON CONFLICT ("id") DO UPDATE SET ${sql.raw(conflictSet)}
-      RETURNING "id", "member_id", "transaction_id", "is_cancelled", (xmax = 0) AS "__inserted"
-    )
-    INSERT INTO "notification_events"
-      ("id", "type", "member_id", "entity_id", "payload", "status", "attempt_count", "available_at", "created_at", "updated_at")
-    SELECT
-      gen_random_uuid(),
-      ${eventType},
-      u."member_id",
-      u."id",
-      jsonb_build_object('entityType', ${entityType}::text, 'entityId', u."id", 'transactionId', u."transaction_id"),
-      'PENDING',
-      0,
-      now(),
-      now(),
-      now()
-    FROM upserted u
-    WHERE u."__inserted" AND u."is_cancelled" = false
-    ON CONFLICT ("type", "entity_id") DO NOTHING
+    INSERT INTO ${sql.identifier(tableName)} (${sql.raw(columnList)})
+    VALUES ${sql.join(valuesChunks, sql`, `)}
+    ON DUPLICATE KEY UPDATE ${sql.raw(conflictSet)}
+  `;
+}
+
+export interface OutboxEventSeed {
+  member_id: string;
+  entity_id: string;
+  transaction_id: string | null;
+}
+
+export type IdFactory = () => string;
+
+export interface BuildOutboxOptions {
+  tableName: keyof typeof NOTIFIABLE_TABLES;
+  events: OutboxEventSeed[];
+  now?: Date;
+  idFactory?: IdFactory;
+}
+
+const OUTBOX_COLUMNS = [
+  'id',
+  'type',
+  'member_id',
+  'entity_id',
+  'payload',
+  'status',
+  'attempt_count',
+  'available_at',
+  'created_at',
+  'updated_at',
+];
+
+/**
+ * Builds the outbox insert for the given newly created rows.
+ * Returns `null` when there is nothing to enqueue.
+ *
+ * The payload deliberately carries navigation metadata only (entity ids),
+ * never the transaction amount.
+ */
+export function buildOutboxInsert({
+  tableName,
+  events,
+  now = new Date(),
+  idFactory = randomUUID,
+}: BuildOutboxOptions): SQL | null {
+  if (events.length === 0) return null;
+
+  const { eventType, entityType } = NOTIFIABLE_TABLES[tableName];
+  const valueRows = events.map((event) => {
+    const payload = JSON.stringify({
+      entityType,
+      entityId: event.entity_id,
+      transactionId: event.transaction_id,
+    });
+    return sql`(${idFactory()}, ${eventType}, ${event.member_id}, ${event.entity_id}, ${payload}, ${'PENDING'}, ${0}, ${now}, ${now}, ${now})`;
+  });
+
+  return sql`
+    INSERT INTO ${sql.identifier('notification_events')}
+      (${sql.raw(OUTBOX_COLUMNS.map(quote).join(', '))})
+    VALUES ${sql.join(valueRows, sql`, `)}
+    ON DUPLICATE KEY UPDATE ${sql.identifier('id')} = ${sql.identifier('id')}
   `;
 }
 
 /**
  * Logs the outcome of a notifiable sync batch. Used by the sync route after
- * the atomic statement succeeds so the full trace is observable.
+ * the transaction succeeds so the full trace is observable.
  */
-export function logEventCreation(tableName: string, syncedIds: string[]): void {
+export function logEventCreation(tableName: string, createdIds: string[]): void {
   const { eventType } = NOTIFIABLE_TABLES[tableName];
   notifLogger.info('notification_events_created', {
     table: tableName,
     eventType,
-    syncedCount: syncedIds.length,
+    syncedCount: createdIds.length,
   });
 }

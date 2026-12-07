@@ -1,9 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import { sql } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
-import { buildUpsertWithEvents, isNotifiableTable, NOTIFIABLE_TABLES } from './events';
+import { MySqlDialect } from 'drizzle-orm/mysql-core';
+import {
+  buildOutboxInsert,
+  buildUpsert,
+  isCancelledValue,
+  isNotifiableTable,
+  NOTIFIABLE_TABLES,
+} from './events';
 
-const dialect = new PgDialect();
+const dialect = new MySqlDialect();
 
 function render(chunk: ReturnType<typeof sql>) {
   return dialect.sqlToQuery(chunk);
@@ -14,7 +20,7 @@ const sampleValues = [
   sql`('a', 'm1', 'u1', 'cash', '500.00', 'DEP-2026-0001', false)`,
 ];
 
-describe('notification outbox event creation', () => {
+describe('notification outbox event creation (MySQL)', () => {
   it('maps notifiable tables to event types', () => {
     expect(isNotifiableTable('deposits')).toBe(true);
     expect(isNotifiableTable('withdrawals')).toBe(true);
@@ -24,50 +30,82 @@ describe('notification outbox event creation', () => {
     expect(NOTIFIABLE_TABLES.withdrawals.eventType).toBe('WITHDRAWAL_CREATED');
   });
 
-  it('builds one atomic statement: upsert + outbox insert in a single CTE', () => {
-    const chunk = buildUpsertWithEvents({ tableName: 'deposits', columns: sampleColumns, valuesChunks: sampleValues });
-    const { sql: rendered, params } = render(chunk);
+  it('builds an idempotent upsert keyed on the primary key id', () => {
+    const { sql: rendered } = render(
+      buildUpsert({ tableName: 'deposits', columns: sampleColumns, valuesChunks: sampleValues }),
+    );
 
-    // The whole statement is one unit — there is no separate transaction boundary.
-    expect(rendered).toContain('WITH upserted AS');
-    expect(rendered).toContain('INSERT INTO "deposits"');
-    expect(rendered).toContain('ON CONFLICT ("id") DO UPDATE');
-    expect(rendered).toContain('INSERT INTO "notification_events"');
-    expect(rendered).toContain('FROM upserted u');
-    expect(rendered).toContain('WHERE u."__inserted" AND u."is_cancelled" = false');
-    expect(rendered).toContain('ON CONFLICT ("type", "entity_id") DO NOTHING');
+    expect(rendered).toContain('INSERT INTO `deposits`');
+    expect(rendered).toContain('ON DUPLICATE KEY UPDATE');
+    // Every non-key column refreshes from VALUES(...).
+    expect(rendered).toContain('`amount` = VALUES(`amount`)');
+    // The key itself is never overwritten.
+    expect(rendered).not.toContain('`id` = VALUES(`id`)');
   });
 
-  it('detects freshly inserted rows via (xmax = 0)', () => {
-    const chunk = buildUpsertWithEvents({ tableName: 'deposits', columns: sampleColumns, valuesChunks: sampleValues });
-    const { sql: rendered } = render(chunk);
-    expect(rendered).toContain('(xmax = 0) AS "__inserted"');
+  it('falls back to a no-op update when only the id column is present', () => {
+    const { sql: rendered } = render(
+      buildUpsert({ tableName: 'users', columns: ['id'], valuesChunks: [sql`('a')`] }),
+    );
+
+    expect(rendered).toContain('ON DUPLICATE KEY UPDATE `id` = `id`');
   });
 
-  it('uses the correct event type and entity type per table', () => {
-    const deposit = render(buildUpsertWithEvents({ tableName: 'deposits', columns: sampleColumns, valuesChunks: sampleValues }));
+  it('enqueues one outbox row per new transaction with the correct event type', () => {
+    const deposit = render(
+      buildOutboxInsert({
+        tableName: 'deposits',
+        events: [{ member_id: 'm1', entity_id: 'a', transaction_id: 'DEP-1' }],
+        now: new Date('2026-08-31T10:00:00Z'),
+        idFactory: () => 'evt-1',
+      })!,
+    );
+
+    expect(deposit.sql).toContain('INSERT INTO `notification_events`');
+    // UNIQUE(type, entity_id) is the final idempotency backstop.
+    expect(deposit.sql).toContain('ON DUPLICATE KEY UPDATE `id` = `id`');
+    expect(deposit.params).toContain('evt-1');
     expect(deposit.params).toContain('DEPOSIT_CREATED');
-    expect(deposit.params).toContain('deposit');
+    expect(deposit.params).toContain('PENDING');
 
-    const withdrawal = render(buildUpsertWithEvents({ tableName: 'withdrawals', columns: ['id', 'member_id', 'amount'], valuesChunks: [sql`('w', 'm1', '200.00')`] }));
+    const withdrawal = render(
+      buildOutboxInsert({
+        tableName: 'withdrawals',
+        events: [{ member_id: 'm1', entity_id: 'w1', transaction_id: 'WDR-1' }],
+        idFactory: () => 'evt-2',
+      })!,
+    );
     expect(withdrawal.params).toContain('WITHDRAWAL_CREATED');
-    expect(withdrawal.params).toContain('withdrawal');
   });
 
   it('keeps the payload free of sensitive financial data (navigation metadata only)', () => {
-    const chunk = buildUpsertWithEvents({ tableName: 'deposits', columns: sampleColumns, valuesChunks: sampleValues });
-    const { sql: rendered } = render(chunk);
-    // Payload is built server-side from the row: entityType, entityId, transactionId.
-    expect(rendered).toContain("jsonb_build_object('entityType'");
-    expect(rendered).toContain("'entityId'");
-    expect(rendered).toContain("'transactionId'");
+    const { params } = render(
+      buildOutboxInsert({
+        tableName: 'deposits',
+        events: [{ member_id: 'm1', entity_id: 'a', transaction_id: 'DEP-1' }],
+        idFactory: () => 'evt-1',
+      })!,
+    );
+
+    const payload = JSON.parse(params.find((p) => typeof p === 'string' && p.startsWith('{')) as string);
+    expect(payload).toEqual({ entityType: 'deposit', entityId: 'a', transactionId: 'DEP-1' });
     // The raw amount never enters the payload builder.
-    expect(rendered).not.toContain("'amount'");
+    expect(payload).not.toHaveProperty('amount');
   });
 
-  it('does not create events for cancelled rows', () => {
-    const chunk = buildUpsertWithEvents({ tableName: 'withdrawals', columns: ['id', 'member_id', 'amount', 'is_cancelled'], valuesChunks: [sql`('w', 'm1', '200.00', true)`] });
-    const { sql: rendered } = render(chunk);
-    expect(rendered).toContain('u."is_cancelled" = false');
+  it('returns null when there are no new events to enqueue', () => {
+    expect(buildOutboxInsert({ tableName: 'deposits', events: [] })).toBeNull();
+  });
+
+  it('recognizes cancelled values arriving from sync payloads', () => {
+    expect(isCancelledValue(true)).toBe(true);
+    expect(isCancelledValue(1)).toBe(true);
+    expect(isCancelledValue('1')).toBe(true);
+    expect(isCancelledValue('true')).toBe(true);
+    expect(isCancelledValue(false)).toBe(false);
+    expect(isCancelledValue(0)).toBe(false);
+    expect(isCancelledValue('0')).toBe(false);
+    expect(isCancelledValue(null)).toBe(false);
+    expect(isCancelledValue(undefined)).toBe(false);
   });
 });

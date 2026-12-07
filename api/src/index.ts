@@ -19,6 +19,10 @@ const app = new Hono();
 const ALLOWED_ORIGINS = new Set([
   'http://localhost:4200',
   'http://localhost:4300',
+  // The packaged Electron app loads the renderer from file://, which sends
+  // `Origin: null`. Allowing it is safe here because every data route still
+  // requires the Bearer API key; CORS only governs who may read responses.
+  'null',
 ]);
 
 app.use('*', cors({
