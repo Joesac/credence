@@ -1,0 +1,2 @@
+ALTER TABLE `fund_distributions` ADD `is_cancelled` boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE `fund_distributions` ADD `date_updated` datetime DEFAULT CURRENT_TIMESTAMP NOT NULL;

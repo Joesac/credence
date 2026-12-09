@@ -73,6 +73,24 @@ npm run db:push
 Migrations live in `drizzle/`. `npm run db:generate` creates a new one after a
 schema change.
 
+#### Resetting an existing database
+
+`db/create-schema.sql` drops every table and recreates it from `db/schema.ts`
+with explicit `utf8mb4` charsets, then stamps `__drizzle_migrations` so
+`db:migrate` has nothing pending. Use it when the database was created with
+cPanel's `latin1` default: the generated `CREATE TABLE` statements did not pin
+a charset, and converting afterwards means rewriting `char(36)` keys that
+foreign keys point at (what `drizzle/0003` works around).
+
+Run it through phpMyAdmin's *Import* tab. If the final `ALTER DATABASE` line is
+refused, everything above it still applied — each `CREATE TABLE` pins its own
+charset.
+
+> Destructive: it drops the cloud-only tables (`notifications`,
+> `notification_events`, `member_notification_prefs`,
+> `member_push_subscriptions`). Re-sync afterwards by setting `is_synced = 0`
+> on the seven local tables, then pressing *Sync Now*.
+
 ### 5. Run locally
 
 ```bash

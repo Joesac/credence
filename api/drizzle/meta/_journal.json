@@ -8,6 +8,27 @@
       "when": 1796573721612,
       "tag": "0000_init_mysql",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "5",
+      "when": 1796659291081,
+      "tag": "0001_first_reaper",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1796739786955,
+      "tag": "0002_case_sensitive_transaction_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "5",
+      "when": 1796740642036,
+      "tag": "0003_utf8mb4_tables",
+      "breakpoints": true
     }
   ]
 }
