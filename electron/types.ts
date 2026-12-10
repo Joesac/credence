@@ -118,10 +118,12 @@ export interface UpdateDepositPayload {
   amount?: number;
   refreshmentToken?: number;
   notes?: string | null;
+  actorId?: string;
 }
 
 export interface DeleteDepositPayload {
   id: string;
+  actorId?: string;
 }
 
 export interface DepositQueryOptions extends PaginationRequest {
@@ -144,10 +146,12 @@ export interface UpdateWithdrawalPayload {
   issuerId?: string;
   amount?: number;
   notes?: string | null;
+  actorId?: string;
 }
 
 export interface DeleteWithdrawalPayload {
   id: string;
+  actorId?: string;
 }
 
 export interface WithdrawalQueryOptions extends PaginationRequest {
@@ -195,10 +199,12 @@ export interface UpdateLoanPayload extends Partial<Omit<CreateLoanPayload, 'memb
   id: string;
   memberId?: string;
   issuerId?: string;
+  actorId?: string;
 }
 
 export interface DeleteLoanPayload {
   id: string;
+  actorId?: string;
 }
 
 export interface LoanQueryOptions extends PaginationRequest {
@@ -220,10 +226,12 @@ export interface UpdateLoanRepaymentPayload {
   amount?: number;
   notes?: string | null;
   isCancelled?: boolean;
+  actorId?: string;
 }
 
 export interface DeleteLoanRepaymentPayload {
   id: string;
+  actorId?: string;
 }
 
 export interface PaginationRequest {
@@ -377,6 +385,25 @@ export type SanitizedLoan = DbLoanRow & {
   totalRepaid: number;
 };
 
+/** One row of the dashboard "Active Loans" breakdown. */
+export interface ActiveLoanSummary {
+  loanId: string;
+  memberId: string;
+  memberName: string;
+  accountNumber: string | null;
+  /** Amount lent (principal only). */
+  principal: number;
+  interestRate: number;
+  /** Principal + interest. */
+  totalDue: number;
+  totalRepaid: number;
+  /** totalDue - totalRepaid; always greater than zero for returned rows. */
+  outstanding: number;
+  /** Date the loan was issued. */
+  dateCreated: string;
+  dueDate: string;
+}
+
 export interface SerializedError {
   code: string;
   message: string;
@@ -389,7 +416,11 @@ export interface DashboardStats {
   disabledMembers: number;
   totalDeposits: number;
   totalWithdrawals: number;
+  totalPayouts: number;
+  /** Deposits - withdrawals - payouts; the money actually left in the pool. */
+  availableFunds: number;
   activeLoansCount: number;
+  /** Outstanding (principal + interest - repayments) of loans that are not fully paid. */
   totalActiveLoanPrincipal: number;
   todayCollection: number;
   todayRefreshmentTokens: number;
@@ -419,16 +450,47 @@ export interface FundDistributionMemberStatsPayload {
 export interface FundDistributionStats {
   totalDeposits: number;
   totalWithdrawals: number;
-  totalLoanAmount: number;
+  /** Gross value (principal + interest) of every non-cancelled loan. */
+  totalLoanBorrowed: number;
   totalRepayments: number;
+  /** Net loan balance still to be repaid. */
+  amountRemaining: number;
   amountToReceive: number;
   hasReceived: boolean;
+  distributionId: string | null;
 }
 
 export interface GlobalFundDistributionStats {
   totalDeposits: number;
   totalWithdrawals: number;
+  totalPayouts: number;
   netContributions: number;
+}
+
+/** One member who has received an active (non-voided) payout. */
+export interface FundDistributionRecipient {
+  id: string;
+  memberId: string;
+  memberName: string;
+  accountNumber: string | null;
+  amount: number;
+  dateReceived: string;
+  dateCreated: string;
+  giverName: string | null;
+  notes: string | null;
+}
+
+/** Payout recipient list plus the active members still waiting to be paid. */
+export interface FundDistributionRecipientsResult {
+  recipients: FundDistributionRecipient[];
+  /** Non-disabled, non-deleted members with no active payout. */
+  pendingCount: number;
+}
+
+export interface VoidFundDistributionPayload {
+  id: string;
+  actorId: string;
+  reason?: string | null;
 }
 
 export interface DashboardChartDataPoint {

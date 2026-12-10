@@ -1,16 +1,25 @@
 import Database from 'better-sqlite3';
 import { DashboardData, DashboardStats, RecentActivity, DashboardChartDataPoint } from '../types';
+import { getPoolBalance, roundMoney } from './balances';
+import { fetchActiveLoans } from './loans';
 
 export function fetchDashboardData(db: Database.Database): DashboardData {
+  const pool = getPoolBalance(db);
+  const activeLoans = fetchActiveLoans(db);
+
   // 1. Fetch Stats
   const stats: DashboardStats = {
     totalMembers: (db.prepare('SELECT COUNT(*) as count FROM members WHERE is_deleted = 0').get() as { count: number }).count,
     nonDisabledMembers: (db.prepare('SELECT COUNT(*) as count FROM members WHERE is_deleted = 0 AND is_disabled = 0').get() as { count: number }).count,
     disabledMembers: (db.prepare('SELECT COUNT(*) as count FROM members WHERE is_deleted = 0 AND is_disabled = 1').get() as { count: number }).count,
-    totalDeposits: (db.prepare('SELECT IFNULL(SUM(amount), 0) as total FROM deposits WHERE is_cancelled = 0').get() as { total: number }).total,
-    totalWithdrawals: (db.prepare('SELECT IFNULL(SUM(amount), 0) as total FROM withdrawals WHERE is_cancelled = 0').get() as { total: number }).total,
-    activeLoansCount: (db.prepare('SELECT COUNT(*) as count FROM loans WHERE is_cancelled = 0').get() as { count: number }).count,
-    totalActiveLoanPrincipal: (db.prepare('SELECT IFNULL(SUM(amount), 0) as total FROM loans WHERE is_cancelled = 0').get() as { total: number }).total,
+    totalDeposits: pool.totalDeposits,
+    totalWithdrawals: pool.totalWithdrawals,
+    totalPayouts: pool.totalDistributed,
+    availableFunds: pool.netContributions,
+    activeLoansCount: activeLoans.length,
+    totalActiveLoanPrincipal: roundMoney(
+      activeLoans.reduce((sum, loan) => sum + loan.outstanding, 0)
+    ),
     todayCollection: (db.prepare("SELECT IFNULL(SUM(amount), 0) as total FROM deposits WHERE is_cancelled = 0 AND date(date_created) = date('now')").get() as { total: number }).total,
     todayRefreshmentTokens: (db.prepare("SELECT IFNULL(SUM(refreshment_token), 0) as total FROM deposits WHERE is_cancelled = 0 AND date(date_created) = date('now')").get() as { total: number }).total,
   };

@@ -12,6 +12,7 @@ import { ActionsButtonComponent, ActionButtonOption } from '@shared/components/a
 import { UtilsService } from '@shared/services/utils-service';
 import { RightSidebarService } from '@core/services/right-sidebar-service';
 import { ConfirmDialogComponent, ConfirmDialogData } from '@shared/components/confirm-dialog-component/confirm-dialog-component';
+import { EditMemberDialog, EditMemberDialogData } from '../components/edit-member-dialog/edit-member-dialog';
 
 @Component({
   selector: 'app-directory',
@@ -75,9 +76,12 @@ export class Directory implements OnInit {
   ];
 
   protected getActionOptions(member: Member): ActionButtonOption[] {
-    const options: ActionButtonOption[] = member.is_disabled
-      ? [{ id: 'enable', label: 'Enable', icon: 'check_circle' }]
-      : [{ id: 'disable', label: 'Disable', icon: 'block' }];
+    const options: ActionButtonOption[] = [
+      { id: 'edit', label: 'Edit', icon: 'edit' },
+      ...(member.is_disabled
+        ? [{ id: 'enable', label: 'Enable', icon: 'check_circle' }]
+        : [{ id: 'disable', label: 'Disable', icon: 'block' }]),
+    ];
 
     options.push({ id: 'delete', label: 'Delete', icon: 'delete', disabled: !!member.is_deleted });
     return options;
@@ -177,6 +181,11 @@ export class Directory implements OnInit {
       return;
     }
 
+    if (option.id === 'edit') {
+      this.openEditMember(member);
+      return;
+    }
+
     const actionMap: Record<string, { title: string; message: string; action: () => Promise<void> }> = {
       enable: {
         title: 'Enable Member',
@@ -204,6 +213,36 @@ export class Directory implements OnInit {
         message: config.message,
         onConfirm: config.action,
       } as ConfirmDialogData,
+    });
+  }
+
+  private openEditMember(member: Member): void {
+    const dialogRef = this.dialog.open<EditMemberDialog, EditMemberDialogData, boolean>(
+      EditMemberDialog,
+      {
+        data: { member },
+        width: '520px',
+        maxWidth: '95vw',
+      }
+    );
+
+    dialogRef.afterClosed().subscribe((updated) => {
+      if (!updated) {
+        return;
+      }
+
+      this.refreshMembers();
+
+      if (this.selectedMember()?.id === member.id) {
+        void this.memberService
+          .getMemberById(member.id)
+          .then((detailed) => {
+            if (this.selectedMember()?.id === member.id) {
+              this.selectedMember.set(detailed);
+            }
+          })
+          .catch(() => undefined);
+      }
     });
   }
 

@@ -1,0 +1,69 @@
+<h2 mat-dialog-title>Loans for {{ data.memberName }}</h2>
+
+<mat-dialog-content>
+  @if (!isLoading() && loans().length > 0) {
+    <div class="mb-4 flex flex-wrap gap-x-6 gap-y-1 text-sm text-text-muted">
+      <span>
+        {{ loans().length }} {{ loans().length === 1 ? 'loan' : 'loans' }} totalling
+        <span class="font-semibold text-text-main">{{ totalBorrowed() | currencyFormatter }}</span>
+      </span>
+      <span>
+        Repaid <span class="font-semibold text-text-main">{{ totalRepaid() | currencyFormatter }}</span>
+      </span>
+      <span>
+        Outstanding
+        <span class="font-semibold text-brand-primary">{{ totalOutstanding() | currencyFormatter }}</span>
+      </span>
+    </div>
+  }
+
+  <app-data-table
+    [data]="loans()"
+    [columns]="columns"
+    [loading]="isLoading()"
+    loadingMessage="Loading loans..."
+    emptyMessage="This member has not taken any loans.">
+    <ng-template appDataTableCell="date_created" let-loan>
+      <div class="flex flex-col">
+        <span>{{ loan.date_created | dateFormatter }}</span>
+        <span class="mt-0.5 text-xs text-text-muted">Due {{ loan.due_date | dateFormatter }}</span>
+      </div>
+    </ng-template>
+
+    <ng-template appDataTableCell="amount" let-loan>
+      {{ loan.amount | currencyFormatter }}
+    </ng-template>
+
+    <ng-template appDataTableCell="computedInterestAmount" let-loan>
+      {{ loan.computedInterestAmount | currencyFormatter }}
+      <span class="text-xs text-text-muted">({{ loan.interest_rate }}%)</span>
+    </ng-template>
+
+    <ng-template appDataTableCell="totalDue" let-loan>
+      {{ totalDue(loan) | currencyFormatter }}
+    </ng-template>
+
+    <ng-template appDataTableCell="totalRepaid" let-loan>
+      {{ loan.totalRepaid | currencyFormatter }}
+    </ng-template>
+
+    <ng-template appDataTableCell="outstandingBalance" let-loan>
+      <div class="flex flex-col">
+        <span class="font-semibold text-text-main">{{ loan.outstandingBalance | currencyFormatter }}</span>
+        @if (isSettled(loan)) {
+          <span class="mt-0.5 inline-flex w-fit rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600">
+            Settled
+          </span>
+        } @else {
+          <span class="mt-0.5 inline-flex w-fit rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600">
+            Active
+          </span>
+        }
+      </div>
+    </ng-template>
+  </app-data-table>
+</mat-dialog-content>
+
+<mat-dialog-actions align="end">
+  <button matButton="filled" color="primary" (click)="close()">Close</button>
+</mat-dialog-actions>

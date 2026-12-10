@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { addColumnIfMissing, createUniqueIndexIfMissing } from './utils';
+import { addColumnIfMissing, createIndexIfMissing, createUniqueIndexIfMissing } from './utils';
 import { Migration } from './types';
 
 const migrateWithdrawalsColumns: Migration = {
@@ -7,11 +7,16 @@ const migrateWithdrawalsColumns: Migration = {
   description: 'Ensure withdrawals table has is_cancelled and date_updated columns',
   run: (db: Database.Database) => {
     addColumnIfMissing(db, 'withdrawals', 'is_cancelled', "is_cancelled INTEGER NOT NULL DEFAULT 0");
+    // SQLite rejects non-constant defaults on ADD COLUMN, so add with an empty
+    // constant default and backfill from date_created afterwards.
     addColumnIfMissing(
       db,
       'withdrawals',
       'date_updated',
-      "date_updated TEXT NOT NULL DEFAULT (datetime('now'))"
+      "date_updated TEXT NOT NULL DEFAULT ''"
+    );
+    db.exec(
+      "UPDATE withdrawals SET date_updated = date_created WHERE date_updated IS NULL OR date_updated = ''"
     );
   },
 };
@@ -128,7 +133,7 @@ const addLoanDateUpdatedColumn: Migration = {
       db,
       'loans',
       'date_updated',
-      "date_updated TEXT NOT NULL DEFAULT (datetime('now'))"
+      "date_updated TEXT NOT NULL DEFAULT ''"
     );
     // Backfill existing rows: set date_updated to date_created
     db.exec("UPDATE loans SET date_updated = date_created WHERE date_updated IS NULL OR date_updated = ''");
@@ -193,6 +198,52 @@ const addAppSettingsIsSyncedColumn: Migration = {
   },
 };
 
+const addFundDistributionCancellationColumns: Migration = {
+  id: '20260901_add_fund_distribution_cancellation',
+  description: 'Add is_cancelled and date_updated to fund_distributions so payouts can be voided',
+  run: (db: Database.Database) => {
+    addColumnIfMissing(db, 'fund_distributions', 'is_cancelled', 'is_cancelled INTEGER NOT NULL DEFAULT 0');
+    // Constant default required by SQLite on ADD COLUMN; backfill from date_created.
+    addColumnIfMissing(
+      db,
+      'fund_distributions',
+      'date_updated',
+      "date_updated TEXT NOT NULL DEFAULT ''"
+    );
+    db.exec(
+      "UPDATE fund_distributions SET date_updated = date_created WHERE date_updated IS NULL OR date_updated = ''"
+    );
+  },
+};
+
+/**
+ * Indexes matching the access patterns of the balance queries, the member
+ * history feeds and the unsynced-row sync loop. Purely additive.
+ */
+const addFinancialIndexes: Migration = {
+  id: '20260902_add_financial_indexes',
+  description: 'Index money tables by member/date and add partial indexes for unsynced rows',
+  run: (db: Database.Database) => {
+    createIndexIfMissing(db, 'deposits', 'idx_deposits_member', '(member_id, is_cancelled, date_created)');
+    createIndexIfMissing(db, 'withdrawals', 'idx_withdrawals_member', '(member_id, is_cancelled, date_created)');
+    createIndexIfMissing(db, 'loans', 'idx_loans_member', '(member_id, is_cancelled)');
+    createIndexIfMissing(db, 'loan_repayments', 'idx_repayments_loan', '(loan_id, is_cancelled)');
+    createIndexIfMissing(db, 'fund_distributions', 'idx_distributions_member', '(member_id, is_cancelled, date_created)');
+    createIndexIfMissing(db, 'members', 'idx_members_active', '(is_deleted, is_disabled)');
+    createIndexIfMissing(db, 'audit_logs', 'idx_audit_logs_created', '(date_created)');
+    createIndexIfMissing(db, 'transaction_revisions', 'idx_revisions_entity', '(entity_type, entity_id, date_created)');
+
+    // Partial indexes keep the sync scan proportional to pending rows only.
+    createIndexIfMissing(db, 'users', 'idx_users_unsynced', '(id) WHERE is_synced = 0');
+    createIndexIfMissing(db, 'members', 'idx_members_unsynced', '(id) WHERE is_synced = 0');
+    createIndexIfMissing(db, 'deposits', 'idx_deposits_unsynced', '(id) WHERE is_synced = 0');
+    createIndexIfMissing(db, 'withdrawals', 'idx_withdrawals_unsynced', '(id) WHERE is_synced = 0');
+    createIndexIfMissing(db, 'loans', 'idx_loans_unsynced', '(id) WHERE is_synced = 0');
+    createIndexIfMissing(db, 'loan_repayments', 'idx_repayments_unsynced', '(id) WHERE is_synced = 0');
+    createIndexIfMissing(db, 'fund_distributions', 'idx_distributions_unsynced', '(id) WHERE is_synced = 0');
+  },
+};
+
 export const MIGRATIONS: Migration[] = [
   migrateWithdrawalsColumns,
   addTransactionIdColumns,
@@ -210,4 +261,6 @@ export const MIGRATIONS: Migration[] = [
   addUsersRoleColumn,
   createAuditLogsTable,
   addAppSettingsIsSyncedColumn,
+  addFundDistributionCancellationColumns,
+  addFinancialIndexes,
 ];

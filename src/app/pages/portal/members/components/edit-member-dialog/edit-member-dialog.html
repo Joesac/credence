@@ -1,0 +1,41 @@
+<h2 mat-dialog-title>Edit Member</h2>
+
+<mat-dialog-content>
+  <p class="text-sm text-text-muted mb-4">Account #{{ data.member.account_number }}</p>
+
+  <form class="space-y-4 pt-2" (submit)="onSubmit($event)">
+    <app-inputfield
+      [formField]="editForm.fullName"
+      label="Fullname"
+      placeholder="Enter full name"
+    />
+
+    <app-inputfield
+      [formField]="editForm.phoneNumber"
+      label="Telephone number"
+      placeholder="0XXXXXXXXX"
+    />
+
+    <app-inputfield
+      [formField]="editForm.location"
+      label="Location"
+      placeholder="Enter location"
+    />
+  </form>
+</mat-dialog-content>
+
+<mat-dialog-actions align="end">
+  <button mat-button (click)="cancel()" [disabled]="isSubmitting()">Cancel</button>
+  <button
+    matButton="filled"
+    color="primary"
+    (click)="onSubmit($event)"
+    [disabled]="editForm().invalid() || isSubmitting()"
+  >
+    @if (isSubmitting()) {
+      <span>Saving...</span>
+    } @else {
+      <span>Save Changes</span>
+    }
+  </button>
+</mat-dialog-actions>

@@ -1,0 +1,73 @@
+<section class="w-full flex flex-col gap-6 p-6 max-width">
+  <div class="card flex flex-col gap-4">
+    <header class="flex items-start gap-3">
+      <button
+        type="button"
+        matIconButton
+        (click)="goBack()"
+        aria-label="Back to fund distribution">
+        <span class="material-symbols-outlined">arrow_back</span>
+      </button>
+      <div>
+        <h1 class="text-2xl font-semibold text-text-main">Payout Details</h1>
+        <p class="text-sm text-text-muted mt-1">
+          Details of fund distribution payout. Voided payouts are excluded.
+        </p>
+      </div>
+    </header>
+  </div>
+
+  <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+    <div class="rounded-2xl border border-border-base bg-surface-hover p-5">
+      <p class="text-sm uppercase tracking-wide text-text-muted">Recipients</p>
+      <div class="mt-2 text-2xl font-semibold text-text-main">
+        {{ recipients().length }}
+      </div>
+      <p class="text-xs text-text-muted mt-1">Members with an active payout.</p>
+    </div>
+
+    <div class="rounded-2xl border border-border-base bg-surface-hover p-5">
+      <p class="text-sm uppercase tracking-wide text-text-muted">Not Yet Received</p>
+      <div class="mt-2 text-2xl font-semibold text-amber-600">
+        {{ pendingCount() }}
+      </div>
+      <p class="text-xs text-text-muted mt-1">Active members still awaiting a payout.</p>
+    </div>
+
+    <div class="rounded-2xl border border-border-base bg-brand-primary/5 p-5">
+      <p class="text-sm uppercase tracking-wide text-text-muted">Total Paid Out</p>
+      <div class="mt-2 text-2xl font-semibold text-brand-primary">
+        {{ totalPaidOut() | currencyFormatter }}
+      </div>
+      <p class="text-xs text-text-muted mt-1">Sum of every active payout.</p>
+    </div>
+  </div>
+
+  <app-data-table
+    [data]="recipients()"
+    [columns]="columns"
+    [loading]="isLoading()"
+    loadingMessage="Loading payout recipients..."
+    emptyMessage="No members have received a payout yet.">
+    <ng-template appDataTableCell="memberName" let-recipient>
+      <div class="flex flex-col">
+        <span class="text-sm font-semibold text-text-main">{{ recipient.memberName }}</span>
+        @if (recipient.accountNumber) {
+          <span class="text-xs text-text-muted mt-0.5">{{ recipient.accountNumber }}</span>
+        }
+      </div>
+    </ng-template>
+
+    <ng-template appDataTableCell="amount" let-recipient>
+      <span class="font-semibold text-text-main">{{ recipient.amount | currencyFormatter }}</span>
+    </ng-template>
+
+    <ng-template appDataTableCell="dateReceived" let-recipient>
+      {{ recipient.dateReceived | dateFormatter }} at {{ recipient.dateReceived | timeFormatter }}
+    </ng-template>
+
+    <ng-template appDataTableCell="giverName" let-recipient>
+      {{ recipient.giverName || '—' }}
+    </ng-template>
+  </app-data-table>
+</section>

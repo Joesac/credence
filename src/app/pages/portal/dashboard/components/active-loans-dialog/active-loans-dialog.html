@@ -1,0 +1,50 @@
+<h2 mat-dialog-title>Active Loans</h2>
+
+<mat-dialog-content>
+  @if (!isLoading() && loans().length > 0) {
+    <p class="text-sm text-text-muted mb-4">
+      {{ loans().length }} {{ loans().length === 1 ? 'member' : 'members' }} owing
+      <span class="font-semibold text-text-main">{{ totalOutstanding() | currencyFormatter }}</span> in total.
+    </p>
+  }
+
+  <app-data-table
+    [data]="loans()"
+    [columns]="columns"
+    [loading]="isLoading()"
+    loadingMessage="Loading active loans..."
+    emptyMessage="No members currently owe a loan.">
+    <ng-template appDataTableCell="memberName" let-loan>
+      <div class="flex flex-col">
+        <span class="text-sm font-semibold text-text-main">{{ loan.memberName }}</span>
+        @if (loan.accountNumber) {
+          <span class="text-xs text-text-muted mt-0.5">{{ loan.accountNumber }}</span>
+        }
+      </div>
+    </ng-template>
+
+    <ng-template appDataTableCell="dateCreated" let-loan>
+      {{ loan.dateCreated | dateFormatter }}
+    </ng-template>
+
+    <ng-template appDataTableCell="principal" let-loan>
+      {{ loan.principal | currencyFormatter }}
+    </ng-template>
+
+    <ng-template appDataTableCell="totalDue" let-loan>
+      {{ loan.totalDue | currencyFormatter }}
+    </ng-template>
+
+    <ng-template appDataTableCell="totalRepaid" let-loan>
+      {{ loan.totalRepaid | currencyFormatter }}
+    </ng-template>
+
+    <ng-template appDataTableCell="outstanding" let-loan>
+      <span class="font-semibold text-text-main">{{ loan.outstanding | currencyFormatter }}</span>
+    </ng-template>
+  </app-data-table>
+</mat-dialog-content>
+
+<mat-dialog-actions align="end">
+  <button matButton="filled" color="primary" (click)="close()">Close</button>
+</mat-dialog-actions>

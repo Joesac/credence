@@ -22,7 +22,7 @@ export class DepositService extends IpcBridgeService {
     return this.executeIPC(api => api.updateDeposit(payload));
   }
 
-  deleteDeposit(id: string): Promise<{ success: boolean }> {
-    return this.executeIPC(api => api.deleteDeposit({ id }));
+  deleteDeposit(id: string, actorId?: string): Promise<{ success: boolean }> {
+    return this.executeIPC(api => api.deleteDeposit({ id, actorId }));
   }
 }

@@ -22,6 +22,8 @@ import {
 import { WITHDRAWAL_BASE_COLUMNS } from '../constants';
 import { createIpcError } from '../errors';
 import { buildTransactionTimestamp } from './utils';
+import { getMemberBalance } from './balances';
+import { recordRevision } from './revisions';
 
 function prefixColumns(columns: string, alias: string): string {
   return columns.trim().split(',').map(c => `${alias}.${c.trim()}`).join(', ');
@@ -76,28 +78,40 @@ function sanitizeDeposit(row: DbDepositRow): SanitizedDeposit {
  * Inserts a deposit record while letting SQLite manage timestamps and sync flags.
  */
 export function createDeposit(db: Database.Database, payload: CreateDepositPayload) {
-  const id = randomUUID();
-  const transactionId = generateTransactionId(db, 'deposits', 'DEP');
-  const timestamp = buildTransactionTimestamp(payload.date);
-  const stmt = db.prepare(`
-    INSERT INTO deposits (id, transaction_id, member_id, received_by, payment_method, amount, refreshment_token, notes, date_created, date_updated)
-    VALUES (@id, @transaction_id, @member_id, @received_by, @payment_method, @amount, @refreshment_token, @notes, @date_created, @date_updated)
-  `);
+  const tx = db.transaction(() => {
+    const id = randomUUID();
+    const transactionId = generateTransactionId(db, 'deposits', 'DEP');
+    const timestamp = buildTransactionTimestamp(payload.date);
+    const stmt = db.prepare(`
+      INSERT INTO deposits (id, transaction_id, member_id, received_by, payment_method, amount, refreshment_token, notes, date_created, date_updated)
+      VALUES (@id, @transaction_id, @member_id, @received_by, @payment_method, @amount, @refreshment_token, @notes, @date_created, @date_updated)
+    `);
 
-  stmt.run({
-    id,
-    transaction_id: transactionId,
-    member_id: payload.memberId,
-    received_by: payload.receivedBy,
-    payment_method: payload.paymentMethod,
-    amount: payload.amount,
-    refreshment_token: payload.refreshmentToken,
-    notes: payload.notes ?? null,
-    date_created: timestamp,
-    date_updated: timestamp,
+    stmt.run({
+      id,
+      transaction_id: transactionId,
+      member_id: payload.memberId,
+      received_by: payload.receivedBy,
+      payment_method: payload.paymentMethod,
+      amount: payload.amount,
+      refreshment_token: payload.refreshmentToken,
+      notes: payload.notes ?? null,
+      date_created: timestamp,
+      date_updated: timestamp,
+    });
+
+    recordRevision(db, {
+      entityType: 'deposit',
+      entityId: id,
+      action: 'create',
+      actorId: payload.receivedBy,
+      after: fetchDepositById(db, id),
+    });
+
+    return fetchDepositById(db, id);
   });
 
-  return fetchDepositById(db, id);
+  return tx();
 }
 
 /**
@@ -181,97 +195,129 @@ export function fetchDepositById(db: Database.Database, id: string) {
 
 /**
  * Applies partial updates to deposit rows while refreshing the modification timestamp.
+ *
+ * Money-bearing fields (member, amount) are immutable: cancel the deposit and
+ * record a new one instead, so the audit trail stays truthful.
  */
 export function updateDeposit(db: Database.Database, payload: UpdateDepositPayload) {
-  const fields: string[] = [];
-  const params: Record<string, unknown> = { id: payload.id };
+  const tx = db.transaction(() => {
+    const before = fetchDepositById(db, payload.id);
+    if (!before) {
+      return null;
+    }
 
-  if (payload.memberId !== undefined) {
-    fields.push('member_id = @member_id');
-    params.member_id = payload.memberId;
-  }
-  if (payload.receivedBy !== undefined) {
-    fields.push('received_by = @received_by');
-    params.received_by = payload.receivedBy;
-  }
-  if (payload.paymentMethod !== undefined) {
-    fields.push('payment_method = @payment_method');
-    params.payment_method = payload.paymentMethod;
-  }
-  if (payload.amount !== undefined) {
-    fields.push('amount = @amount');
-    params.amount = payload.amount;
-  }
-  if (payload.refreshmentToken !== undefined) {
-    fields.push('refreshment_token = @refreshment_token');
-    params.refreshment_token = payload.refreshmentToken;
-  }
-  if (payload.notes !== undefined) {
-    fields.push('notes = @notes');
-    params.notes = payload.notes ?? null;
-  }
+    if (payload.memberId !== undefined && payload.memberId !== before.member_id) {
+      throw createIpcError(
+        'IMMUTABLE_TRANSACTION',
+        'Deposit member cannot be changed. Cancel this deposit and record a new one.'
+      );
+    }
+    if (payload.amount !== undefined && payload.amount !== before.amount) {
+      throw createIpcError(
+        'IMMUTABLE_TRANSACTION',
+        'Deposit amount cannot be changed. Cancel this deposit and record a new one.'
+      );
+    }
 
-  if (!fields.length) {
-    return fetchDepositById(db, payload.id);
-  }
+    const fields: string[] = [];
+    const params: Record<string, unknown> = { id: payload.id };
 
-  const stmt = db.prepare(`
-    UPDATE deposits
-    SET ${fields.join(', ')}, is_synced = 0, date_updated = datetime('now')
-    WHERE id = @id
-  `);
-  const result = stmt.run(params);
-  if (result.changes === 0) {
-    return null;
-  }
-  return fetchDepositById(db, payload.id);
+    if (payload.receivedBy !== undefined) {
+      fields.push('received_by = @received_by');
+      params.received_by = payload.receivedBy;
+    }
+    if (payload.paymentMethod !== undefined) {
+      fields.push('payment_method = @payment_method');
+      params.payment_method = payload.paymentMethod;
+    }
+    if (payload.refreshmentToken !== undefined) {
+      fields.push('refreshment_token = @refreshment_token');
+      params.refreshment_token = payload.refreshmentToken;
+    }
+    if (payload.notes !== undefined) {
+      fields.push('notes = @notes');
+      params.notes = payload.notes ?? null;
+    }
+
+    if (!fields.length) {
+      return before;
+    }
+
+    const stmt = db.prepare(`
+      UPDATE deposits
+      SET ${fields.join(', ')}, is_synced = 0, date_updated = datetime('now')
+      WHERE id = @id AND is_cancelled = 0
+    `);
+    const result = stmt.run(params);
+    if (result.changes === 0) {
+      return null;
+    }
+
+    const after = fetchDepositById(db, payload.id);
+    recordRevision(db, {
+      entityType: 'deposit',
+      entityId: payload.id,
+      action: 'update',
+      actorId: payload.actorId,
+      before,
+      after,
+    });
+
+    return after;
+  });
+
+  return tx();
 }
 
 /**
  * Soft-deletes deposits by setting the cancelled flag instead of removing historical data.
  */
 export function deleteDeposit(db: Database.Database, payload: DeleteDepositPayload) {
-  const stmt = db.prepare(`
-    UPDATE deposits
-    SET is_cancelled = 1, is_synced = 0, date_updated = datetime('now')
-    WHERE id = @id AND is_cancelled = 0
-  `);
-  const result = stmt.run({ id: payload.id });
-  return { success: result.changes > 0 } as const;
+  const tx = db.transaction(() => {
+    const before = fetchDepositById(db, payload.id);
+    if (!before) {
+      return { success: false } as const;
+    }
+
+    const result = db.prepare(`
+      UPDATE deposits
+      SET is_cancelled = 1, is_synced = 0, date_updated = datetime('now')
+      WHERE id = @id AND is_cancelled = 0
+    `).run({ id: payload.id });
+
+    if (result.changes === 0) {
+      return { success: false } as const;
+    }
+
+    recordRevision(db, {
+      entityType: 'deposit',
+      entityId: payload.id,
+      action: 'cancel',
+      actorId: payload.actorId,
+      before,
+      after: fetchDepositById(db, payload.id),
+    });
+
+    return { success: true } as const;
+  });
+
+  return tx();
 }
 
 /**
- * Aggregates deposit and withdrawal totals for a member to support balance-sensitive flows.
+ * Aggregates deposit, withdrawal and payout totals for a member.
+ * Delegates to the shared balance module so every screen uses one formula.
  */
 export function fetchMemberFinancialSummary(
   db: Database.Database,
   payload: MemberFinancialSummaryPayload
 ): MemberFinancialSummary {
-  const stmt = db.prepare(`
-    SELECT
-      (
-        SELECT IFNULL(SUM(amount), 0)
-        FROM deposits
-        WHERE member_id = @member_id AND is_cancelled = 0
-      ) AS totalDeposits,
-      (
-        SELECT IFNULL(SUM(amount), 0)
-        FROM withdrawals
-        WHERE member_id = @member_id AND is_cancelled = 0
-      ) AS totalWithdrawals
-  `);
-
-  const result = stmt.get({ member_id: payload.memberId }) as
-    | { totalDeposits: number; totalWithdrawals: number }
-    | undefined;
-
-  const totalDeposits = result?.totalDeposits ?? 0;
-  const totalWithdrawals = result?.totalWithdrawals ?? 0;
+  const balance = getMemberBalance(db, payload.memberId);
 
   return {
-    totalDeposits,
-    totalWithdrawals,
-    availableBalance: totalDeposits - totalWithdrawals,
+    totalDeposits: balance.totalDeposits,
+    totalWithdrawals: balance.totalWithdrawals,
+    availableBalance: balance.availableBalance,
   };
 }
 
@@ -287,58 +333,61 @@ function sanitizeWithdrawal(row: DbWithdrawalRow): SanitizedWithdrawal {
 }
 
 /**
- * Records a withdrawal after verifying the member has enough net deposits (deposits - withdrawals).
- * Throws a descriptive error to keep renderer logic simple when balances are insufficient.
+ * Records a withdrawal after verifying the member has enough derived balance
+ * (deposits - withdrawals - payouts). Check and insert are atomic.
  */
 export function createWithdrawal(db: Database.Database, payload: CreateWithdrawalPayload) {
-  // Enforce that withdrawals never exceed net deposits (deposits - withdrawals).
-  const totalDepositsStmt = db.prepare(`
-    SELECT IFNULL(SUM(amount), 0) AS total
-    FROM deposits
-    WHERE member_id = @member_id AND is_cancelled = 0
-  `);
-  const totalWithdrawalsStmt = db.prepare(`
-    SELECT IFNULL(SUM(amount), 0) AS total
-    FROM withdrawals
-    WHERE member_id = @member_id AND is_cancelled = 0
-  `);
-  const totalDeposits = (totalDepositsStmt.get({ member_id: payload.memberId }) as { total: number } | undefined)?.total ?? 0;
-  const totalWithdrawals = (totalWithdrawalsStmt.get({ member_id: payload.memberId }) as { total: number } | undefined)?.total ?? 0;
-  const availableBalance = totalDeposits - totalWithdrawals;
+  const tx = db.transaction(() => {
+    if (!Number.isFinite(payload.amount) || payload.amount <= 0) {
+      throw createIpcError('INVALID_PAYLOAD', 'A valid withdrawal amount is required.');
+    }
 
-  if (availableBalance < payload.amount) {
-    throw createIpcError('HIGH_WITHDRAWAL_AMOUNT', 'Member balance is too low for this withdrawal.');
-  }
+    const { availableBalance } = getMemberBalance(db, payload.memberId);
 
-  const id = randomUUID();
-  const transactionId = generateTransactionId(db, 'withdrawals', 'WDR');
-  const timestamp = buildTransactionTimestamp(payload.date);
-  const stmt = db.prepare<{
-    id: string;
-    transaction_id: string;
-    member_id: string;
-    issuer_id: string;
-    amount: number;
-    notes: string | null;
-    date_created: string;
-    date_updated: string;
-  }>(`
-    INSERT INTO withdrawals (id, transaction_id, member_id, issuer_id, amount, notes, date_created, date_updated)
-    VALUES (@id, @transaction_id, @member_id, @issuer_id, @amount, @notes, @date_created, @date_updated)
-  `);
+    if (availableBalance < payload.amount) {
+      throw createIpcError('HIGH_WITHDRAWAL_AMOUNT', 'Member balance is too low for this withdrawal.');
+    }
 
-  stmt.run({
-    id,
-    transaction_id: transactionId,
-    member_id: payload.memberId,
-    issuer_id: payload.issuerId,
-    amount: payload.amount,
-    notes: payload.notes ?? null,
-    date_created: timestamp,
-    date_updated: timestamp,
+    const id = randomUUID();
+    const transactionId = generateTransactionId(db, 'withdrawals', 'WDR');
+    const timestamp = buildTransactionTimestamp(payload.date);
+    const stmt = db.prepare<{
+      id: string;
+      transaction_id: string;
+      member_id: string;
+      issuer_id: string;
+      amount: number;
+      notes: string | null;
+      date_created: string;
+      date_updated: string;
+    }>(`
+      INSERT INTO withdrawals (id, transaction_id, member_id, issuer_id, amount, notes, date_created, date_updated)
+      VALUES (@id, @transaction_id, @member_id, @issuer_id, @amount, @notes, @date_created, @date_updated)
+    `);
+
+    stmt.run({
+      id,
+      transaction_id: transactionId,
+      member_id: payload.memberId,
+      issuer_id: payload.issuerId,
+      amount: payload.amount,
+      notes: payload.notes ?? null,
+      date_created: timestamp,
+      date_updated: timestamp,
+    });
+
+    recordRevision(db, {
+      entityType: 'withdrawal',
+      entityId: id,
+      action: 'create',
+      actorId: payload.issuerId,
+      after: fetchWithdrawalById(db, id),
+    });
+
+    return fetchWithdrawalById(db, id);
   });
 
-  return fetchWithdrawalById(db, id);
+  return tx();
 }
 
 /**
@@ -424,61 +473,104 @@ export function fetchWithdrawalById(db: Database.Database, id: string) {
 }
 
 /**
- * Applies partial updates to withdrawal rows, only touching fields present in the payload.
+ * Applies partial updates to withdrawal rows. Money-bearing fields (member,
+ * amount) are immutable so the audit trail cannot be rewritten.
  */
 export function updateWithdrawal(db: Database.Database, payload: UpdateWithdrawalPayload) {
-  // Build a dynamic SET clause so only provided fields are updated.
-  const fields: string[] = [];
-  const params: Record<string, unknown> = { id: payload.id };
+  const tx = db.transaction(() => {
+    const before = fetchWithdrawalById(db, payload.id);
+    if (!before) {
+      return null;
+    }
 
-  if (payload.memberId !== undefined) {
-    fields.push('member_id = @member_id');
-    params.member_id = payload.memberId;
-  }
+    if (payload.memberId !== undefined && payload.memberId !== before.member_id) {
+      throw createIpcError(
+        'IMMUTABLE_TRANSACTION',
+        'Withdrawal member cannot be changed. Cancel this withdrawal and record a new one.'
+      );
+    }
+    if (payload.amount !== undefined && payload.amount !== before.amount) {
+      throw createIpcError(
+        'IMMUTABLE_TRANSACTION',
+        'Withdrawal amount cannot be changed. Cancel this withdrawal and record a new one.'
+      );
+    }
 
-  if (payload.issuerId !== undefined) {
-    fields.push('issuer_id = @issuer_id');
-    params.issuer_id = payload.issuerId;
-  }
+    const fields: string[] = [];
+    const params: Record<string, unknown> = { id: payload.id };
 
-  if (payload.amount !== undefined) {
-    fields.push('amount = @amount');
-    params.amount = payload.amount;
-  }
+    if (payload.issuerId !== undefined) {
+      fields.push('issuer_id = @issuer_id');
+      params.issuer_id = payload.issuerId;
+    }
+    if (payload.notes !== undefined) {
+      fields.push('notes = @notes');
+      params.notes = payload.notes ?? null;
+    }
 
-  if (payload.notes !== undefined) {
-    fields.push('notes = @notes');
-    params.notes = payload.notes ?? null;
-  }
+    if (!fields.length) {
+      return before;
+    }
 
-  if (!fields.length) {
-    return fetchWithdrawalById(db, payload.id);
-  }
+    const stmt = db.prepare(`
+      UPDATE withdrawals
+      SET ${fields.join(', ')}, is_synced = 0, date_updated = datetime('now')
+      WHERE id = @id AND is_cancelled = 0
+    `);
+    const result = stmt.run(params);
+    if (result.changes === 0) {
+      return null;
+    }
 
-  const stmt = db.prepare(`
-    UPDATE withdrawals
-    SET ${fields.join(', ')}, is_synced = 0, date_updated = datetime('now')
-    WHERE id = @id
-  `);
-  const result = stmt.run(params);
-  if (result.changes === 0) {
-    return null;
-  }
-  return fetchWithdrawalById(db, payload.id);
+    const after = fetchWithdrawalById(db, payload.id);
+    recordRevision(db, {
+      entityType: 'withdrawal',
+      entityId: payload.id,
+      action: 'update',
+      actorId: payload.actorId,
+      before,
+      after,
+    });
+
+    return after;
+  });
+
+  return tx();
 }
 
 /**
  * Performs a soft delete so historical withdrawals remain available for auditing.
  */
 export function deleteWithdrawal(db: Database.Database, payload: DeleteWithdrawalPayload) {
-  // Soft-delete withdrawals so audit history stays intact.
-  const stmt = db.prepare(`
-    UPDATE withdrawals
-    SET is_cancelled = 1, is_synced = 0, date_updated = datetime('now')
-    WHERE id = @id AND is_cancelled = 0
-  `);
-  const result = stmt.run({ id: payload.id });
-  return { success: result.changes > 0 } as const;
+  const tx = db.transaction(() => {
+    const before = fetchWithdrawalById(db, payload.id);
+    if (!before) {
+      return { success: false } as const;
+    }
+
+    const result = db.prepare(`
+      UPDATE withdrawals
+      SET is_cancelled = 1, is_synced = 0, date_updated = datetime('now')
+      WHERE id = @id AND is_cancelled = 0
+    `).run({ id: payload.id });
+
+    if (result.changes === 0) {
+      return { success: false } as const;
+    }
+
+    recordRevision(db, {
+      entityType: 'withdrawal',
+      entityId: payload.id,
+      action: 'cancel',
+      actorId: payload.actorId,
+      before,
+      after: fetchWithdrawalById(db, payload.id),
+    });
+
+    return { success: true } as const;
+  });
+
+  return tx();
 }
 
 export function fetchDailySummary(db: Database.Database, date: string): DailySummary {

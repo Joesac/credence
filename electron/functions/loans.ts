@@ -3,7 +3,10 @@ import { randomUUID } from 'crypto';
 import { LOAN_BASE_COLUMNS } from '../constants';
 import { createIpcError } from '../errors';
 import { buildTransactionTimestamp } from './utils';
+import { roundMoney } from './balances';
+import { recordRevision } from './revisions';
 import {
+  ActiveLoanSummary,
   CreateLoanPayload,
   UpdateLoanPayload,
   DeleteLoanPayload,
@@ -141,59 +144,82 @@ function assertLoanIsActive(db: Database.Database, loanId: string) {
 }
 
 export function createLoan(db: Database.Database, payload: CreateLoanPayload) {
-  const { hasOutstandingBalance, totalOutstanding } = resolveOutstandingLoans(db, payload.memberId);
-  if (hasOutstandingBalance) {
-    throw createIpcError(
-      'HAS_EXISTING_LOAN',
-      `Member already has an active loan balance of ${totalOutstanding.toFixed(2)}.`
-    );
-  }
+  const tx = db.transaction(() => {
+    const { hasOutstandingBalance, totalOutstanding } = resolveOutstandingLoans(db, payload.memberId);
+    if (hasOutstandingBalance) {
+      throw createIpcError(
+        'HAS_EXISTING_LOAN',
+        `Member already has an active loan balance of ${totalOutstanding.toFixed(2)}.`
+      );
+    }
 
-  const id = randomUUID();
-  const timestamp = buildTransactionTimestamp(payload.date);
-  const stmt = db.prepare(`
-    INSERT INTO loans (id, member_id, issuer_id, amount, interest_rate, repayment_frequency, due_date, notes, date_created, date_updated)
-    VALUES (@id, @member_id, @issuer_id, @amount, @interest_rate, @repayment_frequency, @due_date, @notes, @date_created, @date_updated)
-  `);
+    const id = randomUUID();
+    const timestamp = buildTransactionTimestamp(payload.date);
+    const stmt = db.prepare(`
+      INSERT INTO loans (id, member_id, issuer_id, amount, interest_rate, repayment_frequency, due_date, notes, date_created, date_updated)
+      VALUES (@id, @member_id, @issuer_id, @amount, @interest_rate, @repayment_frequency, @due_date, @notes, @date_created, @date_updated)
+    `);
 
-  stmt.run({
-    id,
-    member_id: payload.memberId,
-    issuer_id: payload.issuerId,
-    amount: payload.amount,
-    interest_rate: payload.interestRate,
-    repayment_frequency: payload.repaymentFrequency,
-    due_date: payload.dueDate,
-    notes: payload.notes ?? null,
-    date_created: timestamp,
-    date_updated: timestamp,
+    stmt.run({
+      id,
+      member_id: payload.memberId,
+      issuer_id: payload.issuerId,
+      amount: payload.amount,
+      interest_rate: payload.interestRate,
+      repayment_frequency: payload.repaymentFrequency,
+      due_date: payload.dueDate,
+      notes: payload.notes ?? null,
+      date_created: timestamp,
+      date_updated: timestamp,
+    });
+
+    const after = fetchLoanById(db, id);
+    recordRevision(db, {
+      entityType: 'loan',
+      entityId: id,
+      action: 'create',
+      actorId: payload.issuerId,
+      after,
+    });
+
+    return after;
   });
 
-  return fetchLoanById(db, id);
+  return tx();
 }
 
 export function updateLoan(db: Database.Database, payload: UpdateLoanPayload) {
+  const tx = db.transaction(() => {
+    const before = fetchLoanById(db, payload.id);
+    if (!before) {
+      return null;
+    }
+
+    if (payload.memberId !== undefined && payload.memberId !== before.member_id) {
+      throw createIpcError(
+        'IMMUTABLE_TRANSACTION',
+        'Loan member cannot be changed. Cancel this loan and record a new one.'
+      );
+    }
+    if (payload.amount !== undefined && payload.amount !== before.amount) {
+      throw createIpcError(
+        'IMMUTABLE_TRANSACTION',
+        'Loan amount cannot be changed. Cancel this loan and record a new one.'
+      );
+    }
+    if (payload.interestRate !== undefined && payload.interestRate !== before.interest_rate) {
+      throw createIpcError(
+        'IMMUTABLE_TRANSACTION',
+        'Loan interest rate cannot be changed. Cancel this loan and record a new one.'
+      );
+    }
+
     const fields: string[] = [];
     const params: Record<string, unknown> = { id: payload.id };
-
-    if (payload.memberId !== undefined) {
-        fields.push('member_id = @member_id');
-        params.member_id = payload.memberId;
-    }
 
     if (payload.issuerId !== undefined) {
         fields.push('issuer_id = @issuer_id');
         params.issuer_id = payload.issuerId;
-    }
-
-    if (payload.amount !== undefined) {
-        fields.push('amount = @amount');
-        params.amount = payload.amount;
-    }
-
-    if (payload.interestRate !== undefined) {
-        fields.push('interest_rate = @interest_rate');
-        params.interest_rate = payload.interestRate;
     }
 
     if (payload.repaymentFrequency !== undefined) {
@@ -212,7 +238,7 @@ export function updateLoan(db: Database.Database, payload: UpdateLoanPayload) {
     }
 
     if (!fields.length) {
-        return fetchLoanById(db, payload.id);
+        return before;
     }
 
     const stmt = db.prepare(`
@@ -224,17 +250,53 @@ export function updateLoan(db: Database.Database, payload: UpdateLoanPayload) {
     if (result.changes === 0) {
         return null;
     }
-    return fetchLoanById(db, payload.id);
+
+    const after = fetchLoanById(db, payload.id);
+    recordRevision(db, {
+      entityType: 'loan',
+      entityId: payload.id,
+      action: 'update',
+      actorId: payload.actorId,
+      before,
+      after,
+    });
+
+    return after;
+  });
+
+  return tx();
 }
 
 export function deleteLoan(db: Database.Database, payload: DeleteLoanPayload) {
-    const stmt = db.prepare(`
+  const tx = db.transaction(() => {
+    const before = fetchLoanById(db, payload.id);
+    if (!before) {
+      return { success: false } as const;
+    }
+
+    const result = db.prepare(`
     UPDATE loans
     SET is_cancelled = 1, is_synced = 0
     WHERE id = @id AND is_cancelled = 0
-  `);
-    const result = stmt.run({ id: payload.id });
-    return { success: result.changes > 0 } as const;
+  `).run({ id: payload.id });
+
+    if (result.changes === 0) {
+      return { success: false } as const;
+    }
+
+    recordRevision(db, {
+      entityType: 'loan',
+      entityId: payload.id,
+      action: 'cancel',
+      actorId: payload.actorId,
+      before,
+      after: fetchLoanById(db, payload.id),
+    });
+
+    return { success: true } as const;
+  });
+
+  return tx();
 }
 
 export function fetchLoanById(db: Database.Database, id: string) {
@@ -306,6 +368,65 @@ function buildLoanFilters(options: LoanQueryOptions) {
 
     const whereClause = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
     return { whereClause, params } as const;
+}
+
+/**
+ * Every non-cancelled loan that still owes money (principal + interest minus
+ * non-cancelled repayments). Shared by the dashboard counter and the Active
+ * Loans modal so the two always agree.
+ */
+export function fetchActiveLoans(db: Database.Database): ActiveLoanSummary[] {
+  const rows = db.prepare(`
+    SELECT
+      l.id,
+      l.member_id,
+      m.fullname AS member_name,
+      m.account_number,
+      l.amount,
+      l.interest_rate,
+      l.date_created,
+      l.due_date,
+      IFNULL(r.total_repaid, 0) AS total_repaid
+    FROM loans l
+    LEFT JOIN members m ON m.id = l.member_id
+    LEFT JOIN (
+      SELECT loan_id, SUM(amount) AS total_repaid
+      FROM loan_repayments
+      WHERE is_cancelled = 0
+      GROUP BY loan_id
+    ) r ON r.loan_id = l.id
+    WHERE l.is_cancelled = 0
+    ORDER BY m.fullname COLLATE NOCASE ASC, datetime(l.due_date) ASC
+  `).all() as {
+    id: string;
+    member_id: string;
+    member_name: string | null;
+    account_number: string | null;
+    amount: number;
+    interest_rate: number;
+    date_created: string;
+    due_date: string;
+    total_repaid: number;
+  }[];
+
+  return rows
+    .map((row) => {
+      const totalDue = row.amount + row.amount * (row.interest_rate / 100);
+      return {
+        loanId: row.id,
+        memberId: row.member_id,
+        memberName: row.member_name ?? 'Unknown member',
+        accountNumber: row.account_number ?? null,
+        principal: roundMoney(row.amount),
+        interestRate: row.interest_rate,
+        totalDue: roundMoney(totalDue),
+        totalRepaid: roundMoney(row.total_repaid),
+        outstanding: roundMoney(totalDue - row.total_repaid),
+        dateCreated: row.date_created,
+        dueDate: row.due_date,
+      };
+    })
+    .filter((loan) => loan.outstanding > 0.005);
 }
 
 export function fetchLoans(
@@ -430,76 +551,129 @@ export function fetchLoanRepaymentsByLoanId(
 }
 
 export function createLoanRepayment(db: Database.Database, payload: CreateLoanRepaymentPayload) {
-  if (payload.amount <= 0) {
-    throw createIpcError('INVALID_REPAYMENT_AMOUNT', 'Repayment amount must be greater than zero.');
-  }
-
-  assertLoanIsActive(db, payload.loanId);
-
-  const id = randomUUID();
-  const timestamp = buildTransactionTimestamp(payload.date);
-  const stmt = db.prepare(`
-    INSERT INTO loan_repayments (id, loan_id, receiver_id, amount, notes, date_created)
-    VALUES (@id, @loan_id, @receiver_id, @amount, @notes, @date_created)
-  `);
-
-  stmt.run({
-    id,
-    loan_id: payload.loanId,
-    receiver_id: payload.receiverId,
-    amount: payload.amount,
-    notes: payload.notes ?? null,
-    date_created: timestamp,
-  });
-
-  return fetchLoanRepaymentById(db, id);
-}
-
-export function updateLoanRepayment(db: Database.Database, payload: UpdateLoanRepaymentPayload) {
-  const fields: string[] = [];
-  const params: Record<string, unknown> = { id: payload.id };
-
-  if (payload.amount !== undefined) {
+  const tx = db.transaction(() => {
     if (payload.amount <= 0) {
       throw createIpcError('INVALID_REPAYMENT_AMOUNT', 'Repayment amount must be greater than zero.');
     }
-    fields.push('amount = @amount');
-    params.amount = payload.amount;
-  }
 
-  if (payload.notes !== undefined) {
-    fields.push('notes = @notes');
-    params.notes = payload.notes ?? null;
-  }
+    assertLoanIsActive(db, payload.loanId);
 
-  if (payload.isCancelled !== undefined) {
-    fields.push('is_cancelled = @is_cancelled');
-    params.is_cancelled = payload.isCancelled ? 1 : 0;
-  }
+    const id = randomUUID();
+    const timestamp = buildTransactionTimestamp(payload.date);
+    const stmt = db.prepare(`
+      INSERT INTO loan_repayments (id, loan_id, receiver_id, amount, notes, date_created)
+      VALUES (@id, @loan_id, @receiver_id, @amount, @notes, @date_created)
+    `);
 
-  if (!fields.length) {
-    return fetchLoanRepaymentById(db, payload.id);
-  }
+    stmt.run({
+      id,
+      loan_id: payload.loanId,
+      receiver_id: payload.receiverId,
+      amount: payload.amount,
+      notes: payload.notes ?? null,
+      date_created: timestamp,
+    });
 
-  const stmt = db.prepare(`
-    UPDATE loan_repayments
-    SET ${fields.join(', ')}, is_synced = 0, date_created = date_created
-    WHERE id = @id
-  `);
-  const result = stmt.run(params);
-  if (result.changes === 0) {
-    return null;
-  }
+    const after = fetchLoanRepaymentById(db, id);
+    recordRevision(db, {
+      entityType: 'loan_repayment',
+      entityId: id,
+      action: 'create',
+      actorId: payload.receiverId,
+      after,
+    });
 
-  return fetchLoanRepaymentById(db, payload.id);
+    return after;
+  });
+
+  return tx();
+}
+
+export function updateLoanRepayment(db: Database.Database, payload: UpdateLoanRepaymentPayload) {
+  const tx = db.transaction(() => {
+    const before = fetchLoanRepaymentById(db, payload.id);
+    if (!before) {
+      return null;
+    }
+
+    if (payload.amount !== undefined && payload.amount !== before.amount) {
+      throw createIpcError(
+        'IMMUTABLE_TRANSACTION',
+        'Repayment amount cannot be changed. Cancel this repayment and record a new one.'
+      );
+    }
+
+    const fields: string[] = [];
+    const params: Record<string, unknown> = { id: payload.id };
+
+    if (payload.notes !== undefined) {
+      fields.push('notes = @notes');
+      params.notes = payload.notes ?? null;
+    }
+
+    if (payload.isCancelled !== undefined) {
+      fields.push('is_cancelled = @is_cancelled');
+      params.is_cancelled = payload.isCancelled ? 1 : 0;
+    }
+
+    if (!fields.length) {
+      return before;
+    }
+
+    const stmt = db.prepare(`
+      UPDATE loan_repayments
+      SET ${fields.join(', ')}, is_synced = 0
+      WHERE id = @id
+    `);
+    const result = stmt.run(params);
+    if (result.changes === 0) {
+      return null;
+    }
+
+    const after = fetchLoanRepaymentById(db, payload.id);
+    recordRevision(db, {
+      entityType: 'loan_repayment',
+      entityId: payload.id,
+      action: payload.isCancelled ? 'cancel' : 'update',
+      actorId: payload.actorId,
+      before,
+      after,
+    });
+
+    return after;
+  });
+
+  return tx();
 }
 
 export function deleteLoanRepayment(db: Database.Database, payload: DeleteLoanRepaymentPayload) {
-  const stmt = db.prepare(`
+  const tx = db.transaction(() => {
+    const before = fetchLoanRepaymentById(db, payload.id);
+    if (!before) {
+      return { success: false } as const;
+    }
+
+    const result = db.prepare(`
     UPDATE loan_repayments
     SET is_cancelled = 1, is_synced = 0
     WHERE id = @id AND is_cancelled = 0
-  `);
-  const result = stmt.run({ id: payload.id });
-  return { success: result.changes > 0 } as const;
+  `).run({ id: payload.id });
+
+    if (result.changes === 0) {
+      return { success: false } as const;
+    }
+
+    recordRevision(db, {
+      entityType: 'loan_repayment',
+      entityId: payload.id,
+      action: 'cancel',
+      actorId: payload.actorId,
+      before,
+      after: fetchLoanRepaymentById(db, payload.id),
+    });
+
+    return { success: true } as const;
+  });
+
+  return tx();
 }

@@ -12,6 +12,7 @@ import { UtilsService } from '@shared/services/utils-service';
 import { DepositService } from '../../transactions/deposit/service/deposit-service';
 import { WithdrawalService } from '../../transactions/withdrawal/service/withdrawal-service';
 import { ToastService } from '@core/components/toast/service/toast-service';
+import { AuthService } from '../../../auth/services/auth-service';
 import { Deposit } from '@interfaces/deposit.interface';
 import { Withdrawal } from '@interfaces/withdrawal.interface';
 import { DailySummary } from '@interfaces/dashboard.interface';
@@ -46,6 +47,7 @@ export class Daily {
   private readonly toastService = inject(ToastService);
   private readonly ipcBridge = inject(IpcBridgeService);
   private readonly dialog = inject(MatDialog);
+  private readonly authService = inject(AuthService);
 
   private readonly viewDetailsSidebar = viewChild.required<TransactionDetailsSidebar>('transactionSidebar');
 
@@ -207,7 +209,7 @@ export class Daily {
 
   private async cancelDeposit(row: DailyTransaction): Promise<void> {
     const date = this.selectedDate();
-    const response = await this.depositService.deleteDeposit(row.id);
+    const response = await this.depositService.deleteDeposit(row.id, this.authService.getUserId() ?? undefined);
     if (!response.success) {
       throw new Error('Unable to cancel deposit.');
     }
@@ -218,7 +220,7 @@ export class Daily {
 
   private async cancelWithdrawal(row: DailyTransaction): Promise<void> {
     const date = this.selectedDate();
-    const response = await this.withdrawalService.deleteWithdrawal(row.id);
+    const response = await this.withdrawalService.deleteWithdrawal(row.id, this.authService.getUserId() ?? undefined);
     if (!response.success) {
       throw new Error('Unable to cancel withdrawal.');
     }

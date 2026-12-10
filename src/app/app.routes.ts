@@ -89,6 +89,11 @@ export const routes: Routes = [
           path: 'fund-distribution', 
           loadComponent: () => import('./pages/portal/report/fund-distribution-stats/fund-distribution-stats').then(m => m.FundDistributionStats),
           data: { breadcrumb: ['Fund Distribution'] }
+        },
+        {
+          path: 'payout-recipients',
+          loadComponent: () => import('./pages/portal/report/payout-recipients/payout-recipients').then(m => m.PayoutRecipients),
+          data: { breadcrumb: ['Fund Distribution', 'Payout Recipients'] }
         }
       ]
     },

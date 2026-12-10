@@ -10,6 +10,7 @@ export interface WithdrawalPayload {
 
 export interface WithdrawalUpdatePayload extends Partial<WithdrawalPayload> {
   id: string;
+  actorId?: string;
 }
 
 export interface Withdrawal {

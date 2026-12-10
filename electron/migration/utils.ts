@@ -35,3 +35,20 @@ export function createUniqueIndexIfMissing(
   }
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${indexName} ON ${table} ${expression}`);
 }
+
+/**
+ * Creates a non-unique index when it is not already present.
+ * `expression` is everything after the table name, e.g. `(member_id, is_cancelled)`
+ * or `(id) WHERE is_synced = 0` for a partial index.
+ */
+export function createIndexIfMissing(
+  db: Database.Database,
+  table: string,
+  indexName: string,
+  expression: string
+): void {
+  if (indexExists(db, table, indexName)) {
+    return;
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS ${indexName} ON ${table} ${expression}`);
+}

@@ -14,6 +14,7 @@ export interface DepositPayload {
 
 export interface DepositUpdatePayload extends Partial<DepositPayload> {
   id: string;
+  actorId?: string;
 }
 
 export interface Deposit {

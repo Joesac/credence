@@ -13,6 +13,7 @@ import {
   CREATE_FUND_DISTRIBUTIONS_TABLE,
   CREATE_APP_SETTINGS_TABLE,
   CREATE_AUDIT_LOGS_TABLE,
+  CREATE_TRANSACTION_REVISIONS_TABLE,
 } from './database/index';
 import {
   DEVELOPMENT_DATABASE_FILENAME,
@@ -31,6 +32,7 @@ import {
   IPC_CHANNEL_DELETE_WITHDRAWAL,
   IPC_CHANNEL_GET_DEPOSITS,
   IPC_CHANNEL_GET_LOANS,
+  IPC_CHANNEL_GET_ACTIVE_LOANS,
   IPC_CHANNEL_GET_MEMBER_BY_ID,
   IPC_CHANNEL_GET_MEMBER_FINANCIALS,
   IPC_CHANNEL_GET_MEMBER_LOANS,
@@ -52,6 +54,8 @@ import {
   IPC_CHANNEL_CREATE_FUND_DISTRIBUTION,
   IPC_CHANNEL_GET_FUND_DISTRIBUTION_STATS,
   IPC_CHANNEL_GET_GLOBAL_FUND_DISTRIBUTION_STATS,
+  IPC_CHANNEL_GET_FUND_DISTRIBUTION_RECIPIENTS,
+  IPC_CHANNEL_VOID_FUND_DISTRIBUTION,
   IPC_CHANNEL_GET_VERSION,
   IPC_CHANNEL_GET_UNSYNCED_ROWS,
   IPC_CHANNEL_MARK_ROWS_SYNCED,
@@ -136,6 +140,7 @@ import {
   DailySummaryPayload,
   CreateFundDistributionPayload,
   FundDistributionMemberStatsPayload,
+  VoidFundDistributionPayload,
 } from './types';
 import {
   createLoan,
@@ -143,6 +148,7 @@ import {
   deleteLoan,
   fetchLoans,
   fetchLoansByMember,
+  fetchActiveLoans,
   fetchLoanRepaymentsByLoanId,
   createLoanRepayment,
   updateLoanRepayment,
@@ -153,6 +159,8 @@ import {
   createFundDistribution,
   getFundDistributionStats,
   getGlobalFundDistributionStats,
+  fetchFundDistributionRecipients,
+  voidFundDistribution,
 } from './functions/fund-distributions';
 import {
   getUnsyncedRows,
@@ -205,6 +213,7 @@ function initDatabase(): void {
   db.exec(CREATE_FUND_DISTRIBUTIONS_TABLE);
   db.exec(CREATE_APP_SETTINGS_TABLE);
   db.exec(CREATE_AUDIT_LOGS_TABLE);
+  db.exec(CREATE_TRANSACTION_REVISIONS_TABLE);
   runMigrations(db);
 
   seedDefaultAdminUser(db);
@@ -392,6 +401,8 @@ registerIpcHandler(IPC_CHANNEL_GET_LOANS, async (options: LoanQueryOptions) =>
   fetchLoans(db, options)
 );
 
+registerIpcHandler(IPC_CHANNEL_GET_ACTIVE_LOANS, async () => fetchActiveLoans(db));
+
 registerIpcHandler(IPC_CHANNEL_GET_MEMBER_LOANS, async (payload: { memberId: string } & LoanQueryOptions) => {
   if (!payload?.memberId) {
     throw new Error('Missing member id payload');
@@ -487,8 +498,16 @@ registerIpcHandler(IPC_CHANNEL_GET_GLOBAL_FUND_DISTRIBUTION_STATS, async () =>
   getGlobalFundDistributionStats(db)
 );
 
+registerIpcHandler(IPC_CHANNEL_GET_FUND_DISTRIBUTION_RECIPIENTS, async () =>
+  fetchFundDistributionRecipients(db)
+);
+
 registerIpcHandler(IPC_CHANNEL_CREATE_FUND_DISTRIBUTION, async (payload: CreateFundDistributionPayload) =>
   createFundDistribution(db, payload)
+);
+
+registerIpcHandler(IPC_CHANNEL_VOID_FUND_DISTRIBUTION, async (payload: VoidFundDistributionPayload) =>
+  voidFundDistribution(db, payload)
 );
 
 /**

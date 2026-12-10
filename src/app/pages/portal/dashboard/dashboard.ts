@@ -13,6 +13,7 @@ import { DateFormatterPipe } from '@shared/pipes/date-formatter-pipe';
 import { TimeFormatterPipe } from '@shared/pipes/time-formatter-pipe';
 import { AuthService } from '../../auth/services/auth-service';
 import { ConfirmPasswordDialogComponent } from '@shared/components/confirm-password-dialog/confirm-password-dialog';
+import { ActiveLoansDialog } from './components/active-loans-dialog/active-loans-dialog';
 
 @Component({
   selector: 'app-dashboard',
@@ -175,6 +176,17 @@ export class Dashboard implements OnInit, OnDestroy {
   private setAvailableFundsVisible(visible: boolean): void {
     this.showAvailableFunds.set(visible);
     localStorage.setItem('credence.showAvailableFunds', String(visible));
+  }
+
+  /**
+   * Opens the breakdown of loans that are still owed money.
+   */
+  protected openActiveLoans(): void {
+    this.dialog.open(ActiveLoansDialog, {
+      width: '1080px',
+      maxWidth: '95vw',
+      autoFocus: false,
+    });
   }
 
   protected getActivityIcon(type: string): string {

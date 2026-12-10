@@ -22,7 +22,7 @@ export class WithdrawalService extends IpcBridgeService {
     return this.executeIPC(api => api.updateWithdrawal(payload));
   }
 
-  deleteWithdrawal(id: string): Promise<{ success: boolean }> {
-    return this.executeIPC(api => api.deleteWithdrawal({ id }));
+  deleteWithdrawal(id: string, actorId?: string): Promise<{ success: boolean }> {
+    return this.executeIPC(api => api.deleteWithdrawal({ id, actorId }));
   }
 }

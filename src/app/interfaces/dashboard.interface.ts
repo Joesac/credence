@@ -4,7 +4,11 @@ export interface DashboardStats {
   disabledMembers: number;
   totalDeposits: number;
   totalWithdrawals: number;
+  totalPayouts: number;
+  /** Deposits - withdrawals - payouts; the money actually left in the pool. */
+  availableFunds: number;
   activeLoansCount: number;
+  /** Outstanding (principal + interest - repayments) of loans that are not fully paid. */
   totalActiveLoanPrincipal: number;
   todayCollection: number;
   todayRefreshmentTokens: number;

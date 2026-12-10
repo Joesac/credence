@@ -1,8 +1,20 @@
 <section class="w-full flex flex-col gap-6 p-6 max-width">
     @if (globalStats()) {
         <div class="card flex flex-col gap-4">
-            <h2 class="text-lg font-semibold text-text-main">Global Contributions</h2>
-            <div class="grid grid-cols-1 gap-3 lg:grid-cols-3">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <h2 class="text-lg font-semibold text-text-main">Global Contributions</h2>
+                <button
+                    type="button"
+                    matButton="outlined"
+                    color="primary"
+                    (click)="openPayoutRecipients()">
+                    <span class="flex items-center gap-2">
+                        <span class="material-symbols-outlined text-lg">payments</span>
+                        Payout Recipients
+                    </span>
+                </button>
+            </div>
+            <div class="grid grid-cols-1 gap-3 lg:grid-cols-4">
                 <div class="rounded-2xl border border-border-base bg-surface-hover p-5">
                     <p class="text-sm uppercase tracking-wide text-text-muted">Total Deposits</p>
                     <div class="mt-2 text-2xl font-semibold text-text-main">
@@ -19,12 +31,20 @@
                     <p class="text-xs text-text-muted mt-1">All withdrawals made by members.</p>
                 </div>
 
+                <div class="rounded-2xl border border-border-base bg-surface-hover p-5">
+                    <p class="text-sm uppercase tracking-wide text-text-muted">Total Payouts</p>
+                    <div class="mt-2 text-2xl font-semibold text-text-main">
+                        {{ globalStats()!.totalPayouts | number:'1.2-2' }}
+                    </div>
+                    <p class="text-xs text-text-muted mt-1">Fund distributions paid out to members.</p>
+                </div>
+
                 <div class="rounded-2xl border border-border-base bg-brand-primary/5 p-5">
-                    <p class="text-sm uppercase tracking-wide text-text-muted">Net Contributions</p>
+                    <p class="text-sm uppercase tracking-wide text-text-muted">Available Funds</p>
                     <div class="mt-2 text-2xl font-semibold text-brand-primary">
                         {{ globalStats()!.netContributions | number:'1.2-2' }}
                     </div>
-                    <p class="text-xs text-text-muted mt-1">Deposits minus withdrawals (pool available).</p>
+                    <p class="text-xs text-text-muted mt-1">Deposits minus withdrawals and payouts (money left in pool).</p>
                 </div>
             </div>
         </div>
@@ -39,7 +59,7 @@
             <button
                 matButton="filled"
                 color="primary"
-                [disabled]="!selectedMember() || !memberStats() || memberStats()!.hasReceived || isLoadingMemberStats() || isSubmitting()"
+                [disabled]="!selectedMember() || !memberStats() || memberStats()!.hasReceived || memberStats()!.amountToReceive <= 0 || isLoadingMemberStats() || isSubmitting()"
                 (click)="onReceiveMoney()">
                 Receive Money
             </button>
@@ -58,7 +78,16 @@
                     <div class="flex items-center justify-between">
                         <h2 class="text-xl font-semibold text-text-main">{{ selectedMember()!.fullname }}</h2>
                         @if (stats.hasReceived) {
-                            <span class="text-emerald-600 font-medium">Received</span>
+                            <div class="flex items-center gap-3">
+                                <span class="text-emerald-600 font-medium">Received</span>
+                                <button
+                                    matButton="outlined"
+                                    color="warn"
+                                    [disabled]="isSubmitting()"
+                                    (click)="onVoidPayout()">
+                                    Void Payout
+                                </button>
+                            </div>
                         }
                     </div>
     
@@ -79,12 +108,19 @@
                             <p class="text-xs text-text-muted mt-1">Total withdrawals this member has made.</p>
                         </div>
     
-                        <div class="rounded-2xl border border-border-base bg-surface-hover p-5">
-                            <p class="text-sm uppercase tracking-wide text-text-muted">Total Loan Amount</p>
-                            <div class="mt-2 text-2xl font-semibold text-text-main">
-                                {{ stats.totalLoanAmount | number:'1.2-2' }}
+                        <div
+                            class="rounded-2xl border border-border-base bg-surface-hover p-5 transition-colors hover:bg-surface-hover/70"
+                            aria-label="View this member's loans"
+                            (keydown.enter)="openMemberLoans()"
+                            (keydown.space)="openMemberLoans(); $event.preventDefault()">
+                            <div class="w-full flex items-center justify-between gap-2">
+                                <p class="text-sm uppercase tracking-wide text-text-muted">Total Loans</p>
+                                <p class="text-primary cursor-pointer" (click)="openMemberLoans()" role="button" tabindex="0">View Loan details</p>
                             </div>
-                            <p class="text-xs text-text-muted mt-1">Total outstanding loan value including interest.</p>
+                            <div class="mt-2 text-2xl font-semibold text-text-main">
+                                {{ stats.totalLoanBorrowed | number:'1.2-2' }}
+                            </div>
+                            <p class="text-xs text-text-muted mt-1">Gross value of all loans taken, including interest. Click to view each loan.</p>
                         </div>
     
                         <div class="rounded-2xl border border-border-base bg-surface-hover p-5">
@@ -98,9 +134,9 @@
                         <div class="rounded-2xl border border-border-base bg-surface-hover p-5">
                             <p class="text-sm uppercase tracking-wide text-text-muted">Amount Remaining</p>
                             <div class="mt-2 text-2xl font-semibold text-text-main">
-                                {{ (stats.totalLoanAmount - stats.totalRepayments) | number:'1.2-2' }}
+                                {{ stats.amountRemaining | number:'1.2-2' }}
                             </div>
-                            <p class="text-xs text-text-muted mt-1">Outstanding loan balance yet to be repaid.</p>
+                            <p class="text-xs text-text-muted mt-1">Loans taken less repayments; the balance still owed.</p>
                         </div>
     
                         <div class="rounded-2xl border border-border-base bg-surface-hover p-5">
@@ -108,7 +144,7 @@
                             <div class="mt-2 text-2xl font-semibold text-brand-primary">
                                 {{ stats.amountToReceive | number:'1.2-2' }}
                             </div>
-                            <p class="text-xs text-text-muted mt-1">Deposits less withdrawals and outstanding loans.</p>
+                            <p class="text-xs text-text-muted mt-1">Deposits less withdrawals, outstanding loans and payouts already received.</p>
                         </div>
                     </div>
                 </div>

@@ -45,13 +45,13 @@
                 (click)="toggleAvailableFunds()"
               >
                 @if (showAvailableFunds()) {
-                  {{ (data.stats.totalDeposits - data.stats.totalWithdrawals) | currencyFormatter }}
+                  {{ data.stats.availableFunds | currencyFormatter }}
                 } @else {
                   <span aria-hidden="true">••••••</span>
                 }
               </h3>
-              <p class="text-xs text-text-muted mt-1">
-                Click to {{ !showAvailableFunds() ? "show" :  "hide" }} funds
+              <p class="text-xs text-text-muted mt-1 w-5/6">
+                Deposits less withdrawals and payouts &bull; Click to {{ !showAvailableFunds() ? "show" :  "hide" }} funds
               </p>
             </div>
             <div class="flex items-center gap-2">
@@ -70,6 +70,9 @@
               <h3 class="text-2xl font-semibold text-text-main mt-1">
                 {{ data.stats.totalActiveLoanPrincipal | currencyFormatter }}
               </h3>
+              <p class="text-xs text-text-muted mt-1">
+                Outstanding balance of active loans.
+              </p>
             </div>
             <div class="p-3 bg-blue-500/10 rounded-xl text-blue-600">
               <span class="material-symbols-outlined text-2xl">request_quote</span>
@@ -78,11 +81,20 @@
         </div>
 
         <!-- Total Active Loans -->
-        <div class="card p-6 border-l-4 border-l-amber-500">
+        <div
+          class="card p-6 border-l-4 border-l-amber-500 cursor-pointer transition-colors hover:bg-surface-hover"
+          role="button"
+          tabindex="0"
+          aria-label="View members with active loans"
+          (click)="openActiveLoans()"
+          (keydown.enter)="openActiveLoans()"
+          (keydown.space)="openActiveLoans(); $event.preventDefault()"
+        >
           <div class="flex items-center justify-between">
             <div>
               <p class="text-sm font-medium text-text-muted">Active Loans</p>
               <h3 class="text-2xl font-semibold text-text-main mt-1">{{ data.stats.activeLoansCount }}</h3>
+              <p class="text-xs text-text-muted mt-1">Click to view members and amounts owed.</p>
             </div>
             <div class="p-3 bg-amber-500/10 rounded-xl text-amber-600">
               <span class="material-symbols-outlined text-2xl">contract</span>

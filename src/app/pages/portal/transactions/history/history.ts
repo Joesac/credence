@@ -10,6 +10,7 @@ import { UtilsService } from '@shared/services/utils-service';
 import { DepositService } from '../deposit/service/deposit-service';
 import { WithdrawalService } from '../withdrawal/service/withdrawal-service';
 import { ToastService } from '@core/components/toast/service/toast-service';
+import { AuthService } from '../../../auth/services/auth-service';
 import { Deposit } from '@interfaces/deposit.interface';
 import { Withdrawal } from '@interfaces/withdrawal.interface';
 import { ActionsButtonComponent, ActionButtonOption } from '@shared/components/actions-button/actions-button.component';
@@ -39,6 +40,7 @@ export class History {
   private readonly withdrawalService = inject(WithdrawalService);
   private readonly toastService = inject(ToastService);
   private readonly dialog = inject(MatDialog);
+  private readonly authService = inject(AuthService);
 
   private readonly viewDetailsSidebar = viewChild.required<TransactionDetailsSidebar>('transactionSidebar');
 
@@ -230,7 +232,7 @@ export class History {
       return;
     }
 
-    const response = await this.depositService.deleteDeposit(row.id);
+    const response = await this.depositService.deleteDeposit(row.id, this.authService.getUserId() ?? undefined);
     if (!response.success) {
       throw new Error('Unable to cancel deposit.');
     }
@@ -246,7 +248,7 @@ export class History {
       return;
     }
 
-    const response = await this.withdrawalService.deleteWithdrawal(row.id);
+    const response = await this.withdrawalService.deleteWithdrawal(row.id, this.authService.getUserId() ?? undefined);
     if (!response.success) {
       throw new Error('Unable to cancel withdrawal.');
     }

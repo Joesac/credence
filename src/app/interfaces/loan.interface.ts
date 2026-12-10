@@ -49,6 +49,22 @@ export interface LoanQueryOptions {
   issuerId?: string;
 }
 
+/** One row of the dashboard "Active Loans" breakdown. */
+export interface ActiveLoanSummary {
+  loanId: string;
+  memberId: string;
+  memberName: string;
+  accountNumber: string | null;
+  principal: number;
+  interestRate: number;
+  totalDue: number;
+  totalRepaid: number;
+  outstanding: number;
+  /** Date the loan was issued. */
+  dateCreated: string;
+  dueDate: string;
+}
+
 export interface MemberLoanQueryOptions {
   memberId: string;
   includeCancelled?: boolean;

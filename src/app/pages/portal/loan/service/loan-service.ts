@@ -10,6 +10,7 @@ import {
   LoanRepaymentPayload,
   LoanRepayment,
   PaginatedLoanRepayments,
+  ActiveLoanSummary,
 } from '@interfaces/loan.interface';
 import { PaginationRequest } from '@interfaces/pagination.interface';
 
@@ -20,6 +21,13 @@ export class LoanService extends IpcBridgeService {
    */
   getLoans(payload: PaginationRequest & LoanQueryOptions): Promise<PaginatedLoans> {
     return this.executeIPC(api => api.getLoans(payload));
+  }
+
+  /**
+   * Lists every loan that is not fully repaid, with each member's outstanding balance.
+   */
+  getActiveLoans(): Promise<ActiveLoanSummary[]> {
+    return this.executeIPC(api => api.getActiveLoans());
   }
 
   /**

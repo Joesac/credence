@@ -22,9 +22,10 @@ import {
   LoanRepayment,
   LoanRepaymentPayload,
   PaginatedLoanRepayments,
+  ActiveLoanSummary,
 } from '@interfaces/loan.interface';
 import { DashboardData, DailySummary } from '@interfaces/dashboard.interface';
-import { FundDistributionSummary, GlobalFundDistributionStats, CreateFundDistributionPayload } from '@interfaces/fund-distribution.interface';
+import { FundDistributionSummary, GlobalFundDistributionStats, CreateFundDistributionPayload, FundDistributionRecipientsResult } from '@interfaces/fund-distribution.interface';
 import { AuditLog } from '@interfaces/audit-log.interface';
 
 export interface ElectronAPI {
@@ -49,12 +50,13 @@ export interface ElectronAPI {
   getDeposits: (payload: PaginationRequest & { includeCancelled?: boolean; memberId?: string; date?: string }) => Promise<PaginatedDeposits>;
   addDeposit: (payload: DepositPayload) => Promise<Deposit>;
   updateDeposit: (payload: DepositUpdatePayload) => Promise<Deposit | null>;
-  deleteDeposit: (payload: { id: string }) => Promise<{ success: boolean }>;
+  deleteDeposit: (payload: { id: string; actorId?: string }) => Promise<{ success: boolean }>;
   getWithdrawals: (payload: PaginationRequest & { includeCancelled?: boolean; memberId?: string; date?: string }) => Promise<PaginatedWithdrawals>;
   addWithdrawal: (payload: WithdrawalPayload) => Promise<Withdrawal>;
   updateWithdrawal: (payload: WithdrawalUpdatePayload) => Promise<Withdrawal | null>;
-  deleteWithdrawal: (payload: { id: string }) => Promise<{ success: boolean }>;
+  deleteWithdrawal: (payload: { id: string; actorId?: string }) => Promise<{ success: boolean }>;
   getLoans: (payload: PaginationRequest & { includeCancelled?: boolean; memberId?: string; issuerId?: string }) => Promise<PaginatedLoans>;
+  getActiveLoans: () => Promise<ActiveLoanSummary[]>;
   getMemberLoans: (payload: PaginationRequest & { memberId: string; includeCancelled?: boolean }) => Promise<PaginatedLoans>;
   addLoan: (payload: LoanPayload) => Promise<Loan>;
   updateLoan: (payload: LoanUpdatePayload) => Promise<Loan | null>;
@@ -65,7 +67,9 @@ export interface ElectronAPI {
   deleteLoanRepayment: (payload: { id: string }) => Promise<{ success: boolean }>;
   getFundDistributionStats: (payload: { memberId: string }) => Promise<FundDistributionSummary>;
   getGlobalFundDistributionStats: () => Promise<GlobalFundDistributionStats>;
+  getFundDistributionRecipients: () => Promise<FundDistributionRecipientsResult>;
   createFundDistribution: (payload: CreateFundDistributionPayload) => Promise<{ success: boolean }>;
+  voidFundDistribution: (payload: { id: string; actorId: string; reason?: string | null }) => Promise<{ success: boolean }>;
   getVersion: () => Promise<string>;
   getUnsyncedRows: (payload: { table: string }) => Promise<Record<string, unknown>[]>;
   markRowsSynced: (payload: { table: string; ids: string[] }) => Promise<{ success: boolean }>;

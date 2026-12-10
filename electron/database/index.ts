@@ -7,3 +7,4 @@ export * from './loan_repayments.schema';
 export * from './fund_distributions.schema';
 export * from './app_settings.schema';
 export * from './audit_logs.schema';
+export * from './transaction_revisions.schema';

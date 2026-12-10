@@ -13,6 +13,7 @@ import {
   IPC_CHANNEL_DELETE_WITHDRAWAL,
   IPC_CHANNEL_GET_DEPOSITS,
   IPC_CHANNEL_GET_LOANS,
+  IPC_CHANNEL_GET_ACTIVE_LOANS,
   IPC_CHANNEL_GET_MEMBER_BY_ID,
   IPC_CHANNEL_GET_MEMBER_FINANCIALS,
   IPC_CHANNEL_GET_MEMBER_LOANS,
@@ -38,6 +39,8 @@ import {
   IPC_CHANNEL_CREATE_FUND_DISTRIBUTION,
   IPC_CHANNEL_GET_FUND_DISTRIBUTION_STATS,
   IPC_CHANNEL_GET_GLOBAL_FUND_DISTRIBUTION_STATS,
+  IPC_CHANNEL_GET_FUND_DISTRIBUTION_RECIPIENTS,
+  IPC_CHANNEL_VOID_FUND_DISTRIBUTION,
   IPC_CHANNEL_GET_VERSION,
   IPC_CHANNEL_GET_UNSYNCED_ROWS,
   IPC_CHANNEL_MARK_ROWS_SYNCED,
@@ -105,6 +108,7 @@ contextBridge.exposeInMainWorld(ELECTRON_API_BRIDGE_KEY, {
    */
   getLoans: (options: { page: number; pageSize: number; includeCancelled?: boolean; memberId?: string; issuerId?: string }) =>
     ipcRenderer.invoke(IPC_CHANNEL_GET_LOANS, options),
+  getActiveLoans: () => ipcRenderer.invoke(IPC_CHANNEL_GET_ACTIVE_LOANS),
   getMemberLoans: (options: { page: number; pageSize: number; memberId: string; includeCancelled?: boolean }) =>
     ipcRenderer.invoke(IPC_CHANNEL_GET_MEMBER_LOANS, options),
   addLoan: (payload: { memberId: string; issuerId: string; amount: number; interestRate: number; repaymentFrequency: string; dueDate: string; notes?: string | null }) =>
@@ -127,10 +131,14 @@ contextBridge.exposeInMainWorld(ELECTRON_API_BRIDGE_KEY, {
    */
   createFundDistribution: (payload: { memberId: string; giverId: string; amount: number; notes?: string | null; dateReceived?: string }) =>
     ipcRenderer.invoke(IPC_CHANNEL_CREATE_FUND_DISTRIBUTION, payload),
+  voidFundDistribution: (payload: { id: string; actorId: string; reason?: string | null }) =>
+    ipcRenderer.invoke(IPC_CHANNEL_VOID_FUND_DISTRIBUTION, payload),
   getFundDistributionStats: (payload: { memberId: string }) =>
     ipcRenderer.invoke(IPC_CHANNEL_GET_FUND_DISTRIBUTION_STATS, payload),
   getGlobalFundDistributionStats: () =>
     ipcRenderer.invoke(IPC_CHANNEL_GET_GLOBAL_FUND_DISTRIBUTION_STATS),
+  getFundDistributionRecipients: () =>
+    ipcRenderer.invoke(IPC_CHANNEL_GET_FUND_DISTRIBUTION_RECIPIENTS),
 
   /**
    * App info bridge
