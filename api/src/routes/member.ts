@@ -79,30 +79,27 @@ router.get('/members/me/dashboard', async (c) => {
     .from(withdrawals)
     .where(and(eq(withdrawals.member_id, memberId), eq(withdrawals.is_cancelled, false)));
 
-  const [loanAgg] = await db
+  const loanRows = await db
     .select({
-      count: sql<number>`CAST(COUNT(*) AS UNSIGNED)`,
-      outstanding: sql<string>`COALESCE(SUM(${loans.amount} + (${loans.amount} * ${loans.interest_rate} / 100)), 0)`,
+      total_due: sql<string>`${loans.amount} + (${loans.amount} * ${loans.interest_rate} / 100)`,
+      total_repaid: sql<string>`COALESCE(SUM(${loan_repayments.amount}), 0)`,
     })
     .from(loans)
-    .where(and(eq(loans.member_id, memberId), eq(loans.is_cancelled, false)));
+    .leftJoin(
+      loan_repayments,
+      and(eq(loan_repayments.loan_id, loans.id), eq(loan_repayments.is_cancelled, false)),
+    )
+    .where(and(eq(loans.member_id, memberId), eq(loans.is_cancelled, false)))
+    .groupBy(loans.id);
 
-  // Total repaid across all active loans
-  const [repaidAgg] = await db
-    .select({ total: sql<string>`COALESCE(SUM(${loan_repayments.amount}), 0)` })
-    .from(loan_repayments)
-    .innerJoin(loans, eq(loans.id, loan_repayments.loan_id))
-    .where(
-      and(
-        eq(loans.member_id, memberId),
-        eq(loans.is_cancelled, false),
-        eq(loan_repayments.is_cancelled, false),
-      ),
-    );
+  // A loan stops being active once repayments cover principal + interest.
+  const activeLoans = loanRows
+    .map((row) => toNumber(row.total_due) - toNumber(row.total_repaid))
+    .filter((outstanding) => outstanding > 0.005);
+  const totalOutstanding = activeLoans.reduce((sum, value) => sum + value, 0);
 
   const totalDeposits = toNumber(depositAgg?.total);
   const totalWithdrawals = toNumber(withdrawalAgg?.total);
-  const totalOutstanding = toNumber(loanAgg?.outstanding) - toNumber(repaidAgg?.total);
 
   // Recent activities — union of deposits, withdrawals, loans, repayments
   const recentDeposits = await db
@@ -172,7 +169,7 @@ router.get('/members/me/dashboard', async (c) => {
       totalDeposits,
       totalWithdrawals,
       availableBalance: totalDeposits - totalWithdrawals,
-      activeLoansCount: loanAgg?.count ?? 0,
+      activeLoansCount: activeLoans.length,
       totalOutstanding: Math.max(0, totalOutstanding),
       totalRefreshmentTokens: toNumber(depositAgg?.tokens),
     },
