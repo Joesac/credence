@@ -79,11 +79,15 @@ export class Portal implements OnInit, OnDestroy {
   }
 
   private handleLogout(): void {
+    // The timeout is the only path that ends the session without a navigation
+    // guard turning the modal off, so close it explicitly before redirecting.
+    this.showSessionWarning.set(false);
+    this.sessionRemainingSeconds.set(0);
     this.toastService.warning({
       message: 'Logged out due to 15 minutes of inactivity.',
     });
-    this.authService.logout();
-    this.router.navigate([LOGIN_ROUTE]);
+    void this.authService.logout();
+    void this.router.navigate([LOGIN_ROUTE]);
   }
 
   ngOnDestroy(): void {

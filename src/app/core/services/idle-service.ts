@@ -28,14 +28,15 @@ export class IdleService {
   private logoutCallback?: () => void;
 
   startMonitoring(onLogoutCallback?: () => void): void {
+    // stopMonitoring() clears the callback, so capture it first: restarting
+    // the idle timer (e.g. from reset()) must not silently disable the timeout.
+    const previousLogoutCallback = this.logoutCallback;
     this.stopMonitoring();
 
-    if (onLogoutCallback) {
-      this.logoutCallback = onLogoutCallback;
-    }
-
-    if (this.logoutCallback) {
-      this.timeoutSubscription = this.onTimeout$.subscribe(() => this.logoutCallback?.());
+    const logoutCallback = onLogoutCallback ?? previousLogoutCallback;
+    if (logoutCallback) {
+      this.logoutCallback = logoutCallback;
+      this.timeoutSubscription = this.onTimeout$.subscribe(() => logoutCallback());
     }
 
     this.ngZone.runOutsideAngular(() => {
@@ -75,24 +76,31 @@ export class IdleService {
    */
   reset(): void {
     this.ngZone.run(() => {
+      // startMonitoring() begins with stopMonitoring(), which clears the
+      // callback — keep a reference so the timeout keeps firing after a
+      // "Stay Signed In".
+      const onLogout = this.logoutCallback;
       this.cancelWarning();
       // Restart monitoring to reset the switchMap timer
-      this.startMonitoring();
+      this.startMonitoring(onLogout);
     });
   }
 
   private triggerWarning(): void {
     this.isWarningActive.set(true);
-    let secondsLeft = this.WARNING_DURATION_MS / 1000;
+    let secondsLeft = Math.ceil(this.WARNING_DURATION_MS / 1000);
 
     this.warningSubject.next(secondsLeft);
 
-    this.countdownSubscription = timer(0, 1000).subscribe(() => {
+    // Tick once per second (not immediately) so the full warning window is
+    // shown, and emit 0 before firing the timeout so the UI never freezes on
+    // a stale value.
+    this.countdownSubscription = timer(1000, 1000).subscribe(() => {
       this.ngZone.run(() => {
         secondsLeft--;
-        if (secondsLeft > 0) {
-          this.warningSubject.next(secondsLeft);
-        } else {
+        this.warningSubject.next(Math.max(secondsLeft, 0));
+
+        if (secondsLeft <= 0) {
           this.stopCountdown();
           this.isWarningActive.set(false);
           this.timeoutSubject.next(); // Full 15 minutes reached
