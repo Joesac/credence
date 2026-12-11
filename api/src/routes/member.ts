@@ -9,6 +9,7 @@ import {
   withdrawals,
   loans,
   loan_repayments,
+  fund_distributions,
   notifications,
   member_notification_prefs,
 } from '../../db/schema';
@@ -79,6 +80,19 @@ router.get('/members/me/dashboard', async (c) => {
     .from(withdrawals)
     .where(and(eq(withdrawals.member_id, memberId), eq(withdrawals.is_cancelled, false)));
 
+  // Payouts (fund distributions) are money already handed to the member, so
+  // they reduce the available balance exactly like a withdrawal. This mirrors
+  // the desktop's getMemberBalance() rule: deposits - withdrawals - payouts.
+  const [payoutAgg] = await db
+    .select({ total: sql<string>`COALESCE(SUM(${fund_distributions.amount}), 0)` })
+    .from(fund_distributions)
+    .where(
+      and(
+        eq(fund_distributions.member_id, memberId),
+        eq(fund_distributions.is_cancelled, false),
+      ),
+    );
+
   const loanRows = await db
     .select({
       total_due: sql<string>`${loans.amount} + (${loans.amount} * ${loans.interest_rate} / 100)`,
@@ -100,6 +114,7 @@ router.get('/members/me/dashboard', async (c) => {
 
   const totalDeposits = toNumber(depositAgg?.total);
   const totalWithdrawals = toNumber(withdrawalAgg?.total);
+  const totalDistributed = toNumber(payoutAgg?.total);
 
   // Recent activities — union of deposits, withdrawals, loans, repayments
   const recentDeposits = await db
@@ -168,7 +183,8 @@ router.get('/members/me/dashboard', async (c) => {
     summary: {
       totalDeposits,
       totalWithdrawals,
-      availableBalance: totalDeposits - totalWithdrawals,
+      totalDistributed,
+      availableBalance: totalDeposits - totalWithdrawals - totalDistributed,
       activeLoansCount: activeLoans.length,
       totalOutstanding: Math.max(0, totalOutstanding),
       totalRefreshmentTokens: toNumber(depositAgg?.tokens),

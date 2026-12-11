@@ -1,6 +1,6 @@
 # Credence
 
-**Version:** 2.0.0  
+**Version:** 2.3.0  
 **Author:** Effervetech Company Ltd
 
 Credence is a desktop financial management application built with Angular and Electron. It is designed for transparent tracking of members, deposits, withdrawals, loans, repayments, fund distributions, and user administration using a local SQLite database.

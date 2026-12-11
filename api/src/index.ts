@@ -8,6 +8,7 @@ import { adminRouter } from './routes/admin';
 import { memberRouter } from './routes/member';
 import { notificationsRouter } from './routes/notifications';
 import { cronRouter } from './routes/cron';
+import { legalRouter } from './routes/legal';
 
 const app = new Hono();
 
@@ -54,6 +55,9 @@ app.route('/api', cronRouter);
 // Member-facing routes — JWT auth (handled inside the router middleware)
 app.route('/api', memberRouter);
 app.route('/api', notificationsRouter);
+
+// Public legal pages (linked from the Play Store listing) — no auth required.
+app.route('/', legalRouter);
 
 // 404 handler for unmatched routes
 app.notFound((c) => {
